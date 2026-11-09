@@ -68,12 +68,12 @@ def _load_iqa_metric(name: str, device: str):
     try:
         import pyiqa
     except ImportError:
-        logger.warning(
-            "pyiqa not installed; skipping IQA gate %s. "
-            "Install with: pip install git+https://github.com/chaofengc/IQA-PyTorch.git",
-            name,
+        raise RuntimeError(
+            f"IQA gate {name} requested but pyiqa is not installed. "
+            "Install the perceptual tier: pip install -e '.[iqa]' "
+            "(pyiqa + transformers>=5). Or run with --no-iqa to filter on "
+            "signal gates only."
         )
-        return None
     metric = pyiqa.create_metric(name, device=device)
     return metric, bool(getattr(metric, "lower_better", False))
 
@@ -547,10 +547,7 @@ def _build_scoring_context(
     # cascade order; each gate skipped with a warning when unavailable.
     loaded_gates = []
     for name, thr in build_gate_list(iqa_gates, clipiqa_threshold):
-        res = _load_iqa_metric(name, device)
-        if res is None:
-            continue
-        metric, lower_better = res
+        metric, lower_better = _load_iqa_metric(name, device)
         loaded_gates.append(
             dict(name=name, model=metric, threshold=thr, lower_better=lower_better)
         )

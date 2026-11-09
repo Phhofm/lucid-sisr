@@ -18,6 +18,13 @@ import torch.multiprocessing as mp
 
 from lucid.pipeline import run_pipeline
 
+DEFAULT_GATES = ["topiq_nr:0.665", "clipiqa+:0.45", "niqe:6.5", "qrealign-mini:0.78"]
+
+
+def parse_gate(spec: str) -> tuple[str, float]:
+    name, thr = spec.rsplit(":", 1)
+    return (name, float(thr))
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -177,7 +184,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--iqa-gate",
         action="append",
-        default=[],
+        default=DEFAULT_GATES,
         metavar="METRIC:THRESHOLD",
         help=(
             "pyiqa perceptual gate; repeatable, runs in given order "

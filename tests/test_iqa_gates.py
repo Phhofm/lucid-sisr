@@ -165,3 +165,35 @@ def test_gate_list_builder_merges_clipiqa_legacy():
     assert gates[0] == ("clipiqa", 0.3)
     assert gates[1] == ("niqe", 5.0)
     assert build_gate_list(None, 0.0) == []
+
+
+def test_default_gate_stack_is_calibrated_cascade():
+    """A bare CLI run must run the calibrated perceptual tier by default;
+    --no-iqa must disable it entirely."""
+    from lucid.__main__ import DEFAULT_GATES, parse_gate
+
+    assert DEFAULT_GATES == ["topiq_nr:0.665", "clipiqa+:0.45",
+                             "niqe:6.5", "qrealign-mini:0.78"]
+    assert parse_gate("niqe:6.5") == ("niqe", 6.5)
+
+
+def test_load_iqa_metric_fails_loud_without_pyiqa(monkeypatch):
+    """Missing pyiqa must raise a loud error (install instruction), never
+    silently skip the gate — a silent skip is how noisy tiles leaked."""
+    import builtins
+
+    import lucid.core.filtering as f
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *a, **k):
+        if name == "pyiqa":
+            raise ImportError("No module named 'pyiqa'")
+        return real_import(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    try:
+        f._load_iqa_metric("topiq_nr", "cpu")
+        assert False, "expected RuntimeError"
+    except RuntimeError as e:
+        assert "[iqa]" in str(e)

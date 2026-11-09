@@ -96,14 +96,12 @@ Calibrated against curated GT ([PSISRD val125](https://huggingface.co/datasets/P
 | ICNet complexity | ≥ 0.30 (junk floor) | tiles below any usable content |
 | Dedupe cosine | ≤ 0.96 | near-duplicate content |
 
-**Recommended perceptual tier** (learned, opt-in — `pip install -e ".[iqa]"`):
-```
---iqa-gate topiq_nr:0.665 --iqa-gate clipiqa+:0.45 --iqa-gate niqe:6.5 --iqa-gate qrealign-mini:0.78
-```
-Cheap→expensive cascade; each only sees survivors. Thresholds calibrated on
-curated GT (PSISRD val125): topiq p01=0.665, niqe p95=6.65, clipiqa+ keeps 100%,
-qrealign p01=0.77. `niqe` catches photographic grain the handcrafted proxies
-are blind to; `qrealign-mini` catches oversharpening halos.
+**Perceptual tier (default on)** — learned gates, cheap→expensive cascade,
+each only seeing survivors: `topiq_nr ≥0.665`, `clipiqa+ ≥0.45`, `niqe ≤6.5`
+(lower-better), `qrealign-mini ≥0.78`. Thresholds calibrated on curated GT
+(PSISRD val125). Requires `pip install -e ".[iqa]"`; a missing pyiqa is a
+**loud error**, never a silent skip (that's how noisy tiles once leaked).
+Disable with `--no-iqa`.
 
 Complexity **shaping** (how much of the low-complexity tail to expose) is explicit, not a hidden default:
 

@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [3.5.1] - 2026-11-09
+
+### Changed
+- **The calibrated perceptual tier is now the default**: a bare
+  `lucid --input --output` runs `topiq_nr 0.665 -> clipiqa+ 0.45 ->
+  niqe 6.5 -> qrealign-mini 0.78` (the exact stack used for the
+  lucid-pd12m-512 dataset family). Disable with `--no-iqa`.
+- A missing `pyiqa` is a **loud error** with install instructions, never a
+  silent gate skip — the silent-skip path was how unverified tiles once
+  entered a dataset.
+
 ## [3.5.0] - 2026-10-27
 
 ### Changed
