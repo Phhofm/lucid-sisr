@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [3.5.2] - 2026-11-10
+
+### Changed
+- **`--simple-names` is the default**: final tiles are bare sequential
+  IDs (`00001.png`). Provenance stays in `master_lineage.csv` (original
+  name + path per tile) and the scores ledger keeps original tile names.
+  `--tagged-names` restores `00001_<tag>.png`.
+
 ## [3.5.1] - 2026-11-09
 
 ### Changed

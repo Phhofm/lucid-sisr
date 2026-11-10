@@ -196,6 +196,13 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--no-iqa",
+        dest="iqa_gate",
+        action="store_const",
+        const=[],
+        help="Disable the perceptual tier entirely (signal gates only)",
+    )
+    parser.add_argument(
         "--seed-pool",
         type=Path,
         default=None,
@@ -205,9 +212,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--simple-names",
+        dest="simple_names",
         action="store_true",
-        help="Final tile names as bare sequential IDs (00001.png); "
-        "source provenance stays in master_lineage.csv",
+        default=True,
+        help="Final tile names as bare sequential IDs (00001.png) — "
+        "default. Provenance stays in master_lineage.csv and the scores "
+        "ledger keeps original tile names.",
+    )
+    parser.add_argument(
+        "--tagged-names",
+        dest="simple_names",
+        action="store_false",
+        help="Keep the dataset tag in final names (00001_<tag>.png)",
     )
     parser.add_argument(
         "--trim-bottom",
