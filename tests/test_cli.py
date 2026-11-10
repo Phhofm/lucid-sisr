@@ -1,5 +1,5 @@
 """CLI default behavior tests."""
-from lucid.__main__ import build_parser, DEFAULT_GATES, parse_gate
+from lucid.__main__ import DEFAULT_GATES, build_parser, parse_gate
 
 
 def test_simple_names_default_on():
