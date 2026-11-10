@@ -7,7 +7,10 @@
 **By [Philip Hofmann](https://github.com/Phhofm)** — one command turns raw images into clean, deduplicated SISR ground-truth tiles.
 
 ```
-raw images ──► signal filter ──► ICNet complexity ──► ResNet18 dedupe ──► clean tiles
+raw images ──► signal gates ──► ICNet ──► perceptual cascade ──► dedupe ──► clean tiles
+              (6 metrics, CPU)  (junk      topiq → clipiqa+ →   (ResNet18,
+                                 floor)    niqe → qrealign       0.96 cosine)
+                                           — GPU, fail-closed
 ```
 
 ---
@@ -17,13 +20,13 @@ raw images ──► signal filter ──► ICNet complexity ──► ResNet18
 ```bash
 git clone https://github.com/Phhofm/lucid-sisr.git
 cd lucid-sisr
-pip install -e .
+pip install -e ".[iqa]"     # includes the default perceptual gates
 
-# NVIDIA GPU (recommended, optional):
+# NVIDIA GPU (recommended):
 pip install torch --index-url https://download.pytorch.org/whl/cu121
 
-# Large datasets (>200k unique tiles, optional):
-pip install lucid-sisr[ann]
+# Light install (signal gates only, then run with --no-iqa): pip install -e .
+# Large datasets (>200k unique tiles, optional): pip install lucid-sisr[ann]
 ```
 
 No command line? `./run.sh` (Linux/macOS) or `run.bat` (Windows) installs everything and opens the GUI.
@@ -40,16 +43,17 @@ lucid --input /path/to/raw_images --output /path/to/dataset
 That's the whole pipeline. It:
 
 1. Tiles images at your `--tile-size` (default 512; multiscale adds 0.75×/0.5×/0.25×).
-2. Rejects degraded tiles (JPEG blocks, blur, oversharpening, heavy noise, UI/stripes).
-3. Scores complexity with ICNet; rejects the junk tier.
-4. Deduplicates by perceptual similarity.
-5. Writes `tiles/00001_<dataset>.png...` + full provenance.
+2. Rejects degraded tiles (JPEG blocks, blur, oversharpening, noise, UI/stripes, blowouts).
+3. Scores complexity with ICNet; rejects the junk tier (auto 0.30).
+4. Runs the perceptual cascade (default on): topiq_nr → clipiqa+ → niqe → qrealign-mini.
+5. Deduplicates by perceptual similarity (0.96, streaming).
+6. Writes `tiles/00001.png, 00002.png…` — provenance in `master_lineage.csv`.
 
 Output:
 
 ```
 /path/to/dataset/
-├── tiles/               # ready-to-train GT tiles
+├── tiles/               # ready-to-train GT tiles (00001.png …)
 ├── master_lineage.csv   # tile → source image provenance
 └── lucid_workspace_<input>/   # scratch (delete or --cleanup)
 ```
@@ -157,8 +161,11 @@ Tile sizes 128/256/512/1024 ship with a per-size validation curve (R² ≥ 0.94)
 | `--trim-bottom INT` | `0` | Drop lowest-complexity N% at dedupe |
 | `--dedupe-threshold FLOAT` | `0.96` | Cosine similarity dedupe cutoff |
 | `--multiscale` / `--no-multiscale` | **on** | Extra 0.75×/0.5×/0.25× scales |
+| `--iqa-gate METRIC:THRESHOLD` | **calibrated stack** | Perceptual cascade, default: `topiq_nr:0.665`, `clipiqa+:0.45`, `niqe:6.5`, `qrealign-mini:0.78`. Repeatable to override; any pyiqa metric; direction-aware. Needs the `iqa` extra |
+| `--no-iqa` | *(off)* | Run signal gates only (no perceptual tier) |
+| `--simple-names` / `--tagged-names` | **simple on** | Final names `00001.png` (default) vs `00001_<tag>.png` |
+| `--seed-pool PATH` | *(off)* | `.npy` (N,512) embeddings of a previous dataset generation; excludes its near-duplicates |
 | `--clipiqa-threshold FLOAT` | `0.0` (off) | Legacy single perceptual gate; superseded by `--iqa-gate` |
-| `--iqa-gate METRIC:THRESHOLD` | *(off)* | pyiqa perceptual gate, repeatable, cascade order — e.g. `--iqa-gate topiq_nr:0.40 --iqa-gate qrealign-mini:0.4`; direction-aware (niqe-style lower-better metrics respected). Requires `pip install -e ".[iqa]"` |
 | `--icnet PATH` | bundled | ICNet weights |
 | `--no-calibrate` | off | Compare raw ICNet scores |
 | `--workers INT` | `cpu_count - 2` | CPU workers for extraction |
@@ -195,6 +202,7 @@ LUCID = that insight as one fast command: technical cleanliness (artifact gates)
 | Dedupe OOM / slow at scale | `pip install lucid-sisr[ann]` (HNSW) |
 | No GPU for my AMD/Intel card | ROCm torch wheel (AMD), `pip install lucid-sisr[xpu]` (Intel ARC), `pip install lucid-sisr[directml]` (Windows iGPU) |
 | CPU-only | Works; ~10× slower, batch auto-clamped to 1–4 |
+| `IQA gate … pyiqa is not installed` | `pip install -e ".[iqa]"` (default tier needs it) or run `--no-iqa` |
 | Resume complains about changed gates | Intentional: never mix two gate configs in one dataset. Fresh run: drop `--resume` / delete workspace |
 | `--tile-size` rejected | 128/256/512/1024 only; add sizes via `lucid-calibrate --input <folder>` |
 | `lucid-gui` crashes | Needs tkinter: `sudo apt install python3-tk` |
@@ -204,7 +212,15 @@ LUCID = that insight as one fast command: technical cleanliness (artifact gates)
 
 ---
 
-## 10. Credits
+## 10. Built with LUCID
+
+| Dataset | What | Size |
+|---|---|---|
+| [lucid-pd12m-512](https://huggingface.co/datasets/Phips/lucid-pd12m-512) | training GT + x2/x4 LR + score sheet | 172,588 tiles |
+| [lucid-pd12m-512-v2](https://huggingface.co/datasets/Phips/lucid-pd12m-512-v2) | second source-disjoint training set (+UHD-IQA domain) | ~173k tiles |
+| [lucid-val-512](https://huggingface.co/datasets/Phips/lucid-val-512) | 136 whole-scene validation tiles, source-disjoint | 136 |
+
+## 11. Credits
 
 - IC9600 complexity model: [IC9600](https://github.com/tinglyfeng/IC9600) by Tingly Feng.
 - Pipeline, filter design, validation sets: [Philip Hofmann](https://github.com/Phhofm) (BHI, BHI100, PSISRD).
