@@ -22,6 +22,9 @@ git clone https://github.com/Phhofm/lucid-sisr.git
 cd lucid-sisr
 pip install -e ".[iqa]"     # includes the default perceptual gates
 
+# First run downloads model weights once (~3 GB total, cached afterwards):
+#   ICNet (bundled in the wheel) · ResNet-18 · topiq/clipiqa+/niqe · qrealign-mini 0.8B
+
 # NVIDIA GPU (recommended):
 pip install torch --index-url https://download.pytorch.org/whl/cu121
 
@@ -203,6 +206,7 @@ LUCID = that insight as one fast command: technical cleanliness (artifact gates)
 | No GPU for my AMD/Intel card | ROCm torch wheel (AMD), `pip install lucid-sisr[xpu]` (Intel ARC), `pip install lucid-sisr[directml]` (Windows iGPU) |
 | CPU-only | Works; ~10× slower, batch auto-clamped to 1–4 |
 | `IQA gate … pyiqa is not installed` | `pip install -e ".[iqa]"` (default tier needs it) or run `--no-iqa` |
+| First run downloads models | One-time ~3 GB (ICNet is bundled; topiq/CLIP/NIQE/Q-ReAlign weights cached in `~/.cache`) |
 | Resume complains about changed gates | Intentional: never mix two gate configs in one dataset. Fresh run: drop `--resume` / delete workspace |
 | `--tile-size` rejected | 128/256/512/1024 only; add sizes via `lucid-calibrate --input <folder>` |
 | `lucid-gui` crashes | Needs tkinter: `sudo apt install python3-tk` |

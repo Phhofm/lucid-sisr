@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [3.5.3] - 2026-11-10
+
+### Changed
+- `[iqa]` extra now pins `pyiqa>=0.1.16` from PyPI instead of a git URL:
+  0.1.16 ships `qrealign`/`topiq` and declares `transformers>=5.0` itself —
+  no git binary required, faster installs, no supply-chain surprise.
+
 ## [3.5.2] - 2026-11-10
 
 ### Changed
