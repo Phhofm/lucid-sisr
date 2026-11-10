@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -44,9 +45,7 @@ class BufferedTileWriter:
         if not self._buffer:
             return
         for name, rgb_tile in self._buffer:
-            path = self.out_dir / name
-            bgr = cv2.cvtColor(rgb_tile, cv2.COLOR_RGB2BGR)
-            cv2.imwrite(str(path), bgr)
+            write_tile_checked(self.out_dir / name, rgb_tile)
             self._written += 1
             if self.throttle_sec > 0:
                 time.sleep(self.throttle_sec)
@@ -64,10 +63,22 @@ class BufferedTileWriter:
         self.flush()
 
 
-def save_tile_atomic(path: Path, rgb_tile: np.ndarray) -> None:
-    """Write a single RGB tile to disk, converting to BGR for OpenCV."""
+def write_tile_checked(path: Path, rgb_tile: np.ndarray) -> None:
+    """Write a single RGB tile to disk, converting to BGR for OpenCV.
+
+    cv2.imwrite returns False on failure (disk full, bad path) instead of
+    raising — ignoring it silently counted unwritten tiles as kept.
+    """
     bgr = cv2.cvtColor(rgb_tile, cv2.COLOR_RGB2BGR)
-    cv2.imwrite(str(path), bgr)
+    if not cv2.imwrite(str(path), bgr):
+        free_gb = shutil.disk_usage(path.parent).free / 1024**3
+        raise RuntimeError(
+            f"Could not write {path} ({free_gb:.1f} GB free on its drive). "
+            "Free space, then re-run with --resume."
+        )
+
+# Backwards-compatible alias (older name, same semantics)
+save_tile_atomic = write_tile_checked
 
 
 def load_rgb_array(path: Path) -> np.ndarray | None:

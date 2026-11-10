@@ -85,7 +85,12 @@ def run_finalize(
                     shutil.move(str(p), str(dst))
                 else:
                     shutil.copy2(str(p), str(dst))
-            except Exception as exc:
+            except OSError as exc:
+                if exc.errno == 28:  # ENOSPC
+                    raise RuntimeError(
+                        f"Disk full while finalizing: {exc}. Free space and "
+                        "re-run with --resume; already-finalized tiles are kept."
+                    ) from exc
                 logger.warning("Could not finalize %s: %s", p, exc)
                 continue
 

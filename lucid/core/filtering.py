@@ -14,7 +14,7 @@ import torch
 from PIL import Image
 from tqdm import tqdm
 
-from ..io import BufferedTileWriter
+from ..io import BufferedTileWriter, write_tile_checked
 from ..platform import set_process_priority
 from ..resources import recommend_batch_size, recommend_io_throttle
 from ..state import PipelineState
@@ -228,6 +228,11 @@ def run_ingest(
                 except RuntimeError:
                     raise
                 except Exception as exc:
+                    if "disk full" in str(exc).lower():
+                        raise RuntimeError(
+                            f"{exc} The run cannot continue; fix the drive "
+                            f"and re-run with --resume."
+                        ) from exc
                     if strict:
                         raise RuntimeError(
                             f"--strict: aborting due to worker error on {img_path}: {exc}"
@@ -394,9 +399,9 @@ def extract_tiles_to_staging(
                     seen_hashes.add(h_digest)
 
                 tile_name = f"{name_base}_t{y}_{x}.png"
-                cv2.imwrite(
-                    str(image_stage / tile_name),
-                    cv2.cvtColor(tile, cv2.COLOR_RGB2BGR),
+                write_tile_checked(
+                    image_stage / tile_name,
+                    tile,  # RGB in, BGR conversion handled inside
                 )
                 signal_passed += 1
         total_passed += signal_passed
@@ -712,7 +717,7 @@ def _score_staged_tiles(
 
     The caller is expected to delete ``image_stage`` after this returns.
     """
-    from ..io import BufferedTileWriter
+    from ..io import BufferedTileWriter, write_tile_checked
 
     tile_paths = sorted(image_stage.glob("*.png"))
     if not tile_paths:

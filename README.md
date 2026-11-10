@@ -24,6 +24,8 @@ pip install -e ".[iqa]"     # includes the default perceptual gates
 
 # First run downloads model weights once (~3 GB total, cached afterwards):
 #   ICNet (bundled in the wheel) · ResNet-18 · topiq/clipiqa+/niqe · qrealign-mini 0.8B
+# After that one-time download, every run is fully offline — the pipeline
+# never contacts the network (only model caches on disk are read).
 
 # NVIDIA GPU (recommended):
 pip install torch --index-url https://download.pytorch.org/whl/cu121
@@ -211,7 +213,7 @@ LUCID = that insight as one fast command: technical cleanliness (artifact gates)
 | `--tile-size` rejected | 128/256/512/1024 only; add sizes via `lucid-calibrate --input <folder>` |
 | `lucid-gui` crashes | Needs tkinter: `sudo apt install python3-tk` |
 | No images found | Extensions: png/jpg/jpeg/webp/tif/tiff (case-insensitive) |
-| Disk full mid-run | Free space, re-run with `--resume` |
+| Disk full mid-run | Loud abort with free-space report; free space, re-run with `--resume` — nothing silently dropped |
 | ICNet weights missing | Bundled at `lucid/resources/icnet.pth`; fallback download from [IC9600 releases](https://github.com/umzi2/Dataset_Preprocessing/releases), pass `--icnet` |
 
 ---

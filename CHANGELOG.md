@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [3.5.4] - 2026-11-10
+
+### Fixed
+- **Silent data loss on failed writes**: `cv2.imwrite` returns `False` on
+  failure (e.g. disk full) and the return was ignored — tiles were counted
+  as kept without existing on disk. All tile writes now check the result
+  and raise with the free-space report + resume hint.
+- **Disk-full aborts the run** at extraction and finalize (errno 28) with a
+  clear message instead of marking every remaining source as failed /
+  silently dropping tiles.
+
 ## [3.5.3] - 2026-11-10
 
 ### Changed
