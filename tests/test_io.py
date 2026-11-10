@@ -1,6 +1,5 @@
 """Disk-write robustness: failed writes must never count as kept tiles,
 and disk-full must abort loudly with a resume hint — not silently lose data."""
-from pathlib import Path
 
 import numpy as np
 import pytest

@@ -717,7 +717,7 @@ def _score_staged_tiles(
 
     The caller is expected to delete ``image_stage`` after this returns.
     """
-    from ..io import BufferedTileWriter, write_tile_checked
+    from ..io import BufferedTileWriter
 
     tile_paths = sorted(image_stage.glob("*.png"))
     if not tile_paths:
