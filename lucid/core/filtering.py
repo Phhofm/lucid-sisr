@@ -10,27 +10,23 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from PIL import Image
 from tqdm import tqdm
 
 from ..io import BufferedTileWriter
+from ..resources import recommend_batch_size, recommend_io_throttle
+from ..state import PipelineState
 from .gates import (  # noqa: F401 — re-exports for back-compat
     _IQA_MAX_BATCH,
     _load_iqa_metric,
     build_gate_list,
     run_gate_cascade,
 )
-from .metrics import THRESHOLDS, measure_all
 from .tiles import (
-    _compute_scales,
     _load_batch_items,
-    _resample,
     extract_tiles_to_staging,
     is_single_tile,
 )
 from .validation import load_image_as_rgb
-from ..platform import set_process_priority
-from ..resources import recommend_batch_size, recommend_io_throttle
 
 logger = logging.getLogger(__name__)
 

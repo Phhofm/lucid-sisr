@@ -57,7 +57,9 @@ directml = ["torch-directml>=0.2"]
 plot = ["matplotlib>=3.7"]
 dev = [
     "pytest>=7.0",
-    "ruff>=0.2",
+    # Pinned exact: new ruff minors add lint rules and break CI unprompted.
+    # Bump deliberately, fix findings in the same commit.
+    "ruff==0.17.2",
 ]
 all = ["hnswlib>=0.7", "matplotlib>=3.7", "pyiqa>=0.1.10"]
 

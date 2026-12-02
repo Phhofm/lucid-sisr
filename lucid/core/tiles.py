@@ -2,15 +2,14 @@
 from __future__ import annotations
 
 import logging
-import re
 from pathlib import Path
 
 import cv2
 import numpy as np
 from PIL import Image
 
-from ..platform import set_process_priority
 from ..io import write_tile_checked
+from ..platform import set_process_priority
 from .hashing import tile_digest
 from .metrics import measure_all
 from .validation import load_image_as_rgb
