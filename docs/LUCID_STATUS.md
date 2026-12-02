@@ -1,6 +1,6 @@
 # LUCID — project status & operational context
 
-**Last updated:** 2026-11-04 (v2 ingest in progress)
+**Last updated:** 2026-11-10 (v2 published; refactoring done; handoff below)
 **Purpose:** survive conversation loss. Everything needed to resume lives here.
 
 ---
@@ -11,28 +11,36 @@ Building a filtered SISR ground-truth dataset family from CC0 sources, using the
 LUCID pipeline in this repo.
 
 - **Published (private HF repos):**
-  - `Phips/lucid-pd12m-512` — 172,588 training tiles + x2/x4 LR
-  - `Phips/lucid-val-512` — 136 whole-scene validation tiles + x2/x4 LR
-- **In progress:** `Phips/lucid-pd12m-512-v2` — final finetune tier, merging
-  PD12M round 2 (~184k projected) with the UHD-IQA training split (~1.5k),
-  deduped against v1.
-- **Training recipe:** pxhere set (from scratch) → `lucid-pd12m-512` (finetune)
-  → `lucid-pd12m-512-v2` (final finetune). Validate on `lucid-val-512`;
-  Urban100 stays the external benchmark.
+  - `Phips/lucid-pd12m-512` — v1: 172,588 training tiles + x2/x4 LR + score sheet
+  - `Phips/lucid-pd12m-512-v2` — v2: 171,176 PD12M tiles (source-disjoint, deduped
+    against v1) + ~1,888 UHD-IQA training tiles + x2/x4 + scores.csv (domain column)
+  - `Phips/lucid-val-512` — 136 whole-scene validation tiles (UHD-IQA, source-disjoint)
+    + x2/x4 + val_scores.csv
+- **Ready to ingest:** Wikimedia Commons "Quality images" CC0/PD URL list —
+  **11,453 URLs** at `/media/phhofm/SSD/commons_pd/commons_pd_urls.csv`
+  (8,213 CC0 + 3,240 PD; 10,407 with width ≥ 2048 px) — see §10.
+- **Training recipe:** pxhere set (from scratch) → finetune `lucid-pd12m-512`
+  → finetune `lucid-pd12m-512-v2` (+ optionally commons). Validate on
+  `lucid-val-512`; Urban100 stays the external benchmark.
 
 ---
 
-## 2. What is running right now
+## 2. Current state: v2 finished & published
 
-| job | where | log | state |
-|---|---|---|---|
-| PD12M v2 ingest | bg process `pd12m_expand.py` | `/media/phhofm/SSD/pd12m_v2/stream.log` | ~parquet 39/125, ~56k tiles |
-| v2 finalizer (waits, then gates UHD, merges, uploads) | bg process `v2_finalize.sh` | `/media/phhofm/SSD/pd12m_v2/merge.log` | waiting |
+- PD12M v2 ingest: **125/125 parquets** done, 171,176 tiles (rows 2000–4000 per
+  parquet shuffle — source-disjoint from v1), dedupe seeded with all v1
+  embeddings removed ~1.4 % near-dupes (novelty curve: 0.94 → 4.1 %, 0.96 → 1.4 %)
+- UHD-IQA training split: 4,269 photos (7 GB, ~8 MB/image — much less compressed
+  than val/test), whole-scene 512, 1,888 tiles passed the gates
+- Merged + renumbered → `lucid_v2_final/` → uploaded to
+  `Phips/lucid-pd12m-512-v2` (private, 265 files: 87 gt + 87 x2 + 87 x4 shards
+  + scores.csv with `domain` column + README)
+- Completion marker: `/media/phhofm/SSD/lucid_v2_final/MERGE_DONE`
 
-Completion marker: `/media/phhofm/SSD/lucid_v2_final/MERGE_DONE`.
-
-Both are **persistent** background processes (survive session close, not reboot).
-If lost, re-run the two commands in §7.
+**Handoff:** the next conversation should (a) run polycheck onboarding/polish
+on this repo (user's plan), (b) merge dev → main, (c) optionally ingest the
+Commons CC0/PD list (§10), (d) flip the HF repos public. All context in this
+file + `development.md` (gitignored working copy).
 
 ---
 
