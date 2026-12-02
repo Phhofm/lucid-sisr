@@ -8,74 +8,33 @@ import shutil
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
-import cv2
 import numpy as np
 import torch
 from PIL import Image
 from tqdm import tqdm
 
-from ..io import BufferedTileWriter, write_tile_checked
+from ..io import BufferedTileWriter
+from .gates import (  # noqa: F401 — re-exports for back-compat
+    _IQA_MAX_BATCH,
+    _load_iqa_metric,
+    build_gate_list,
+    run_gate_cascade,
+)
+from .metrics import THRESHOLDS, measure_all
+from .tiles import (
+    _compute_scales,
+    _load_batch_items,
+    _resample,
+    extract_tiles_to_staging,
+    is_single_tile,
+)
+from .validation import load_image_as_rgb
 from ..platform import set_process_priority
 from ..resources import recommend_batch_size, recommend_io_throttle
-from ..state import PipelineState
-from .hashing import tile_digest
-from .metrics import measure_all
-from .validation import load_image_as_rgb
 
 logger = logging.getLogger(__name__)
 
-# Perceptual gates run on small sub-batches: 512px tiles x several models
-# (ICNet + up to 4 IQA nets) at the ICNet batch size overflowed 12 GB GPUs.
-_IQA_MAX_BATCH = 8
-
-
-def _compute_scales(h_orig: int, w_orig: int, tile_size: int, multiscale: bool) -> list[float]:
-    """Compute scale factors for multi-scale tiling."""
-    scales = [1.0]
-    if multiscale:
-        scales.extend([0.75, 0.5, 0.25])
-        min_dim = min(h_orig, w_orig)
-        if min_dim > tile_size:
-            scales.append(tile_size / min_dim)
-    return sorted({s for s in scales if s > 0}, reverse=True)
-
-
-def _resample(arr: np.ndarray, new_w: int, new_h: int) -> np.ndarray:
-    """Downscale with Pillow BICUBIC — the same kernel as the >8192px
-    path in ``validation.py`` (and the MATLAB/benchmark convention).
-    A single kernel across the pipeline; no second overshoot profile."""
-    im = Image.fromarray(arr)
-    return np.array(im.resize((new_w, new_h), Image.BICUBIC), dtype=np.uint8)
-
-
-def build_gate_list(
-    iqa_gates: list[tuple[str, float]] | None, clipiqa_threshold: float
-) -> list[tuple[str, float]]:
-    """Merge CLI gate specs: legacy --clipiqa first, then --iqa-gate pairs.
-    Order matters: cheapest runs first (mini>0 and lower_better probe
-    handled by the metric itself). Zero-threshold entries = disabled."""
-    gates: list[tuple[str, float]] = []
-    if clipiqa_threshold and clipiqa_threshold > 0:
-        gates.append(("clipiqa", float(clipiqa_threshold)))
-    for name, thr in (iqa_gates or []):
-        if thr and thr > 0:
-            gates.append((name, float(thr)))
-    return gates
-
-
-def _load_iqa_metric(name: str, device: str):
-    """Load one pyiqa metric; returns (model, lower_better) or None."""
-    try:
-        import pyiqa
-    except ImportError:
-        raise RuntimeError(
-            f"IQA gate {name} requested but pyiqa is not installed. "
-            "Install the perceptual tier: pip install -e '.[iqa]' "
-            "(pyiqa + transformers>=5). Or run with --no-iqa to filter on "
-            "signal gates only."
-        )
-    metric = pyiqa.create_metric(name, device=device)
-    return metric, bool(getattr(metric, "lower_better", False))
+__all__ = ["run_ingest", "_score_batch", "_ScoringContext", "build_gate_list"]
 
 
 def run_ingest(
@@ -203,6 +162,49 @@ def run_ingest(
     sources_processed = 0
     tiles_passed_total = 0
     if not dry_run:
+        # Tile-sized inputs skip staging entirely: their (0,0) tile IS the
+        # image, so they score in cross-image batches instead of one GPU
+        # roundtrip per image (a folder of 100k pre-tiled inputs crawled at
+        # ~17 tiles/s on the per-image path).
+        flat_sources = [p for p in sources_to_do if is_single_tile(p, tile_size)]
+        pool_sources = [p for p in sources_to_do
+                        if p not in set(flat_sources)]
+        for i in range(0, len(flat_sources), max(1, effective_batch_size)):
+            chunk = flat_sources[i : i + effective_batch_size]
+            items = []
+            for p in chunk:
+                img = load_image_as_rgb(p)
+                if img is None:
+                    state.mark_source_status(p, "failed", "unreadable")
+                    sources_processed += 1
+                    continue
+                items.append((p, img[:tile_size, :tile_size]))
+            if not items:
+                continue
+            assert model_ctx is not None
+            with BufferedTileWriter(
+                scored_dir, throttle_sec=model_ctx.io_throttle, buffer_size=64
+            ) as writer:
+                model_ctx.writer = writer
+                tp, rec = _score_batch(model_ctx, items, scores_csv, source_image=None)
+            tiles_passed_total += tp
+            all_raw.extend(rec["raw"])
+            all_cal.extend(rec["cal"])
+            all_names.extend(rec["names"])
+            all_paths.extend(rec["paths"])
+            for name, ok in zip(rec["names"], rec["passed"]):
+                scale_stats.setdefault("s100", [0, 0, 0])[2] += int(ok)
+            passed_now = {Path(x).name for x, ok in zip(rec["paths"], rec["passed"]) if ok}
+            for p in chunk:
+                state.mark_source_status(
+                    p, "scored" if p.name in passed_now else "skipped")
+                sources_processed += 1
+        sources_to_do = pool_sources
+        logger.info(
+            "Flat single-tile inputs: %d (batch-scored); multi-tile sources: %d",
+            len(flat_sources), len(pool_sources),
+        )
+
         # ProcessPoolExecutor bypasses the GIL so signal-metric work
         # (numpy ops on 512x512x3 arrays) actually parallelizes across cores.
         with ProcessPoolExecutor(max_workers=max(1, workers)) as executor:
@@ -334,110 +336,6 @@ def run_ingest(
     else:
         logger.info("ICNet scoring complete: %d/%d tiles passed.", tiles_passed, len(all_raw))
     return sources_processed, len(all_raw), tiles_passed
-
-
-def extract_tiles_to_staging(
-    img_path: Path,
-    tile_size: int,
-    stage_root: Path,
-    multiscale: bool = False,
-    strict: bool = False,
-) -> tuple[Path | None, int, str | None]:
-    """Extract tiles from a single image into a per-image staging subfolder.
-
-    Returns:
-        (image_stage_dir, num_passed, error). The dir is removed by the
-        caller once that image's tiles have been scored.
-    """
-
-    set_process_priority()
-
-    img_np = load_image_as_rgb(img_path)
-    if img_np is None:
-        return None, 0, f"Could not load image: {img_path.name}", {}
-
-    h, w, _ = img_np.shape
-    scales = _compute_scales(h, w, tile_size, multiscale)
-
-    image_stage = stage_root / img_path.stem
-    image_stage.mkdir(parents=True, exist_ok=True)
-
-    total_passed = 0
-    seen_hashes: set[int] = set()
-    dup_count = 0
-    scale_stats: dict[str, tuple[int, int]] = {}
-    for scale in scales:
-        tag = f"s{int(scale * 100):03d}"
-        tile_img = (
-            img_np
-            if scale == 1.0
-            else _resample(img_np, int(w * scale), int(h * scale))
-        )
-        th, tw, _ = tile_img.shape
-        name_base = f"{img_path.stem}_{tag}"
-
-        seen = signal_passed = 0
-        for y in range(th // tile_size):
-            for x in range(tw // tile_size):
-                tile = tile_img[
-                    y * tile_size : (y + 1) * tile_size,
-                    x * tile_size : (x + 1) * tile_size,
-                ]
-                seen += 1
-                gray = cv2.cvtColor(tile, cv2.COLOR_RGB2GRAY)
-
-                metrics, passes = measure_all(gray)
-                if not passes:
-                    continue
-
-                # Tier 2.3: drop pixel-identical boundary tiles
-                h_digest = tile_digest(tile)
-                if h_digest is not None:
-                    if h_digest in seen_hashes:
-                        dup_count += 1
-                        continue
-                    seen_hashes.add(h_digest)
-
-                tile_name = f"{name_base}_t{y}_{x}.png"
-                write_tile_checked(
-                    image_stage / tile_name,
-                    tile,  # RGB in, BGR conversion handled inside
-                )
-                signal_passed += 1
-        total_passed += signal_passed
-        scale_stats[tag] = (seen, signal_passed)
-
-    if dup_count:
-        logger.debug(
-            "Dropped %d exact-byte duplicate tiles from %s",
-            dup_count,
-            img_path.name,
-        )
-
-    if strict and total_passed == 0 and h >= tile_size and w >= tile_size:
-        # strict mode: surface the failure
-        return image_stage, 0, f"0 tiles passed signal filter for {img_path.name}", scale_stats
-
-    return image_stage, total_passed, None, scale_stats
-
-
-def _load_batch_items(
-    batch_tiles: list[Path],
-) -> list[tuple[Path, np.ndarray]]:
-    """Decode a list of PNG paths to BGR→RGB numpy arrays.
-
-    Skips and logs any tile that fails to decode. Returned list is empty
-    if every tile in the batch was unreadable.
-    """
-    items: list[tuple[Path, np.ndarray]] = []
-    for t in batch_tiles:
-        arr = cv2.imread(str(t), cv2.IMREAD_COLOR)
-        if arr is None:
-            logger.warning("Could not read tile %s, skipping", t)
-            continue
-        rgb = cv2.cvtColor(arr, cv2.COLOR_BGR2RGB)
-        items.append((t, rgb))
-    return items
 
 
 class _ScoringContext:
@@ -623,48 +521,12 @@ def _score_batch(
         logger.warning("Batch scoring failed: %s", exc)
         return 0, record
 
-    # CLIP-IQA scoring: run on the same batch for artifact detection
     # Perceptual tier: gates run in cascade order on granular-tile inputs;
     # a tile that fails a gate is masked out of the later (more expensive)
     # gates' batches.
-    alive = list(range(len(items)))
-    gate_scores: dict[str, list[float]] = {g["name"]: [0.0] * len(items) for g in ctx.iqa_gates}
-    if ctx.iqa_gates and alive:
-        with torch.no_grad():
-            # gates expect [0,1] float tensors, not normalized
-            gate_input = stacked.float() / 255.0
-            for g in ctx.iqa_gates:
-                if not alive:
-                    break
-                sub = gate_input[torch.tensor(alive)]
-                try:
-                    parts = []
-                    for k in range(0, len(sub), _IQA_MAX_BATCH):
-                        parts.append(
-                            g["model"](sub[k : k + _IQA_MAX_BATCH])
-                            .flatten().cpu().float().numpy()
-                        )
-                    s = parts[0] if len(parts) == 1 else np.concatenate(parts)
-                except Exception as exc:
-                    # Fail closed: an unverified tile must never enter the
-                    # dataset. This used to skip the gate and admit the whole
-                    # batch unverified (e.g. after CUDA OOM).
-                    logger.warning(
-                        "IQA gate %s failed (%s); rejecting %d unverified tiles",
-                        g["name"], exc, len(alive),
-                    )
-                    alive = []
-                    break
-                for pos, val in zip(alive, s):
-                    gate_scores[g["name"]][pos] = float(val)
-                    ok = (
-                        float(val) <= g["threshold"]
-                        if g["lower_better"]
-                        else float(val) >= g["threshold"]
-                    )
-                    if not ok:
-                        alive = [a for a in alive if a != pos]
-    all_alive = set(alive)
+    all_alive, gate_scores = run_gate_cascade(
+        ctx.iqa_gates, stacked, len(items)
+    )
     gate_names = list(gate_scores.keys())
 
     tiles_passed = 0

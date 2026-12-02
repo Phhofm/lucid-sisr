@@ -65,3 +65,6 @@ sonar.json
 
 # Depwire local cache
 .depwire/
+
+# working context (gitignored)
+development.md

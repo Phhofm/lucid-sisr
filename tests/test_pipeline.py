@@ -42,7 +42,7 @@ def input_dir(tmp_path):
     return inp
 
 
-def run(input_dir, output_dir, threshold=0.0, multiscale=False, cleanup=False):
+def run(input_dir, output_dir, threshold=0.0, multiscale=False, cleanup=False, tile_size=128):
     """Run the full pipeline on the e2e fixtures. threshold=0.0 makes the
     scoring gate pass everything the signal filter kept; clipiqa stays off
     so the test is independent of pyiqa."""
@@ -51,7 +51,7 @@ def run(input_dir, output_dir, threshold=0.0, multiscale=False, cleanup=False):
         output_dir=output_dir,
         workspace=output_dir / "workspace",
         model_path=None,
-        tile_size=128,
+        tile_size=tile_size,
         threshold=threshold,
         clipiqa_threshold=0.0,
         dedupe_threshold=0.96,
@@ -194,3 +194,31 @@ def test_pipeline_with_multiscale_produces_at_least_as_many_tiles(tmp_path):
         run(inp, out, multiscale=ms, cleanup=True)
         results[tag] = len(list((out / "tiles").glob("*.png")))
     assert results["ms"] >= results["single"]
+
+
+def test_single_tile_images_batched(tmp_path):
+    """Tile-sized inputs (a folder of pre-tiled images) must be scored in
+    cross-image batches, not one GPU roundtrip per image.
+
+    Regression: 100k single-tile inputs crawled at ~17 tiles/s because
+    each image's single tile went through the pool+score pipeline alone.
+    """
+    inp = tmp_path / "input"
+    inp.mkdir()
+    for i in range(30):
+        # textured base + unique noisy blob constellations: semantically
+        # distinct per image, entropy/lap stay in gate range
+        img = _textured_gray().copy()
+        rng = np.random.default_rng(100 + i)
+        for _ in range(6):
+            cy, cx, r = rng.integers(60, 452, 3)
+            mask = np.zeros((512, 512), np.uint8)
+            cv2.circle(mask, (int(cx), int(cy)), int(r), 1, -1)
+            img[mask == 1] = rng.integers(30, 225, size=(int(mask.sum()),))
+        img = cv2.GaussianBlur(img, (5, 5), 0)
+        cv2.imwrite(str(inp / f"t{i:03d}.png"), img)
+
+    out = tmp_path / "out"
+    stats = run(inp, out, tile_size=512)
+    assert stats["tiles_scored"] == 30  # every image scored (cross-image batches)
+    assert 0 < stats["tiles_kept"] <= 30  # dedupe legitimately collapses look-alike fixtures
