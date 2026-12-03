@@ -9,7 +9,6 @@ from typing import Any
 
 import cv2
 import numpy as np
-from PIL import Image
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +33,6 @@ class BufferedTileWriter:
         self.buffer_size = buffer_size
         self._buffer: list[tuple[str, np.ndarray]] = []
         self._written = 0
-        self._flushes = 0
 
     def write(self, name: str, rgb_tile: np.ndarray) -> None:
         self._buffer.append((name, rgb_tile))
@@ -50,7 +48,6 @@ class BufferedTileWriter:
             if self.throttle_sec > 0:
                 time.sleep(self.throttle_sec)
         self._buffer.clear()
-        self._flushes += 1
 
     @property
     def written(self) -> int:
@@ -77,31 +74,3 @@ def write_tile_checked(path: Path, rgb_tile: np.ndarray) -> None:
             "Free space, then re-run with --resume."
         )
 
-# Backwards-compatible alias (older name, same semantics)
-save_tile_atomic = write_tile_checked
-
-
-def load_rgb_array(path: Path) -> np.ndarray | None:
-    """Load an image as an RGB numpy array, or None on failure."""
-    try:
-        # Prefer PIL because it handles more formats and corrupted files safely.
-        with Image.open(path) as opened:
-            im = opened.convert("RGB")
-            return np.array(im)
-    except Exception:
-        # Fallback to OpenCV
-        arr = cv2.imread(str(path), cv2.IMREAD_COLOR)
-        if arr is None:
-            return None
-        return cv2.cvtColor(arr, cv2.COLOR_BGR2RGB)
-
-
-def load_grayscale(path: Path) -> np.ndarray | None:
-    """Load an image as an 8-bit grayscale numpy array, or None on failure."""
-    try:
-        with Image.open(path) as opened:
-            im = opened.convert("L")
-            return np.array(im)
-    except Exception:
-        arr = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
-        return arr

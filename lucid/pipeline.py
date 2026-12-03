@@ -104,6 +104,16 @@ def _validate_run(
             )
 
 
+def _rmtree_with_log(path: Path, png_glob: str, message: str) -> None:
+    """Count PNGs under ``path``, remove it, and log how many tiles went."""
+    if not path.exists():
+        return
+    n_freed = sum(1 for _ in path.rglob(png_glob))
+    shutil.rmtree(path, ignore_errors=True)
+    if n_freed:
+        logger.info(message, n_freed)
+
+
 def _cleanup_ingest_scratch(workspace: Path) -> None:
     """Tier 1.1: discard the per-image stage/ dir. The streaming
     ingest (v3.0) writes tiles to a per-image subfolder of
@@ -111,29 +121,15 @@ def _cleanup_ingest_scratch(workspace: Path) -> None:
     scored. We clean up any leftover subfolders here (e.g. on
     a crash mid-image, or on a workspace that was started by
     an older non-streaming version)."""
-    stage_dir = workspace / "stage"
-    if stage_dir.exists():
-        n_freed = sum(
-            1 for _ in stage_dir.rglob(PNG_GLOB)
-        )
-        shutil.rmtree(stage_dir, ignore_errors=True)
-        if n_freed:
-            logger.info(
-                "Cleaned up stage/ (%d intermediate tiles removed).",
-                n_freed,
-            )
+    _rmtree_with_log(
+        workspace / "stage", PNG_GLOB,
+        "Cleaned up stage/ (%d intermediate tiles removed).",
+    )
     # Backward compat: legacy raw_tiles/ from old workspaces
-    legacy_raw = workspace / "raw_tiles"
-    if legacy_raw.exists():
-        n_freed = sum(
-            1 for _ in legacy_raw.rglob(PNG_GLOB)
-        )
-        shutil.rmtree(legacy_raw, ignore_errors=True)
-        if n_freed:
-            logger.info(
-                "Cleaned up legacy raw_tiles/ (%d tiles).",
-                n_freed,
-            )
+    _rmtree_with_log(
+        workspace / "raw_tiles", PNG_GLOB,
+        "Cleaned up legacy raw_tiles/ (%d tiles).",
+    )
 
 
 def _run_ingest_stage(
@@ -207,6 +203,15 @@ def _run_ingest_stage(
         _cleanup_ingest_scratch(workspace)
 
 
+def _resolve_tile_input(workspace: Path) -> Path:
+    """Tile source for dedupe/finalize: scored/, or legacy raw_tiles/ from
+    older workspaces."""
+    tile_input = workspace / "scored"
+    if not tile_input.exists():
+        tile_input = workspace / "raw_tiles"
+    return tile_input
+
+
 def _run_dedupe_stage(
     stats: dict[str, int],
     workspace: Path,
@@ -218,10 +223,7 @@ def _run_dedupe_stage(
     seed_pool: Path | None,
 ) -> None:
     """Dedupe stage: embedding-similarity audit over scored/."""
-    tile_input = workspace / "scored"
-    if not tile_input.exists():
-        # Backward compat: older workspaces may have tiles in raw_tiles
-        tile_input = workspace / "raw_tiles"
+    tile_input = _resolve_tile_input(workspace)
     if tile_input.exists():
         seed_emb = _load_seed_pool(seed_pool) if seed_pool else None
         kept, removed = dedupe.run_dedupe(
@@ -259,9 +261,7 @@ def _run_finalize_stage(
     simple_names: bool,
 ) -> None:
     """Finalize stage: sequential naming + lineage CSV into output_dir."""
-    tile_input = workspace / "scored"
-    if not tile_input.exists():
-        tile_input = workspace / "raw_tiles"
+    tile_input = _resolve_tile_input(workspace)
     if tile_input.exists():
         finalized = finalize.run_finalize(
             input_dir=tile_input,

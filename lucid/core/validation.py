@@ -18,20 +18,6 @@ ImageFile.LOAD_TRUNCATED_IMAGES = False
 MAX_IMAGE_DIM = 8192
 
 
-def probe_image(path: Path) -> tuple[int, int, str] | None:
-    """Quickly probe image dimensions and mode without full decode.
-
-    Returns:
-        (width, height, mode) or None if the file is not a valid image.
-    """
-    try:
-        with Image.open(path) as im:
-            return im.size[0], im.size[1], im.mode
-    except Exception as exc:
-        logger.debug("Image probe failed for %s: %s", path, exc)
-        return None
-
-
 def validate_image(path: Path, strict: bool = False) -> tuple[Image.Image, tuple[int, int]] | None:
     """Validate and load an image, rejecting corrupted/truncated files.
 

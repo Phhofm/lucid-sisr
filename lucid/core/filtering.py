@@ -58,6 +58,16 @@ class _IngestAccumulators:
     def count_scale_result(self, tag: str, ok: bool) -> None:
         self.scale_stats.setdefault(tag, [0, 0, 0])[2] += int(ok)
 
+    def count_tagged_names(self, names: list[str], passed: list[bool]) -> None:
+        """Count ICNet passes per multiscale scale tag, parsed from staged
+        tile names (``<stem>_s<NNN>_t<y>_<x>.png``)."""
+        for name, ok in zip(names, passed):
+            m = re.search(r"_s(\d{3})_t", name)
+            if m is None:
+                logger.warning("Tile name %r lacks scale tag; skipped in per-scale stats", name)
+                continue
+            self.count_scale_result(f"s{m.group(1)}", ok)
+
 
 def _warn_on_jpeg_sources(all_images: list[Path]) -> None:
     """Tier 2.4: warn if a large fraction of the source is lossy JPEG. SISR
@@ -143,6 +153,125 @@ def _score_flat_sources(
             acc.sources_processed += 1
 
 
+def _fail_worker_error(
+    img_path: Path,
+    exc: Exception,
+    state: PipelineState,
+    acc: _IngestAccumulators,
+    strict: bool,
+) -> None:
+    """Abort on disk-full or --strict; otherwise record the failed source."""
+    if "disk full" in str(exc).lower():
+        raise RuntimeError(
+            f"{exc} The run cannot continue; fix the drive "
+            f"and re-run with --resume."
+        ) from exc
+    if strict:
+        raise RuntimeError(
+            f"--strict: aborting due to worker error on {img_path}: {exc}"
+        ) from exc
+    logger.warning("Worker failed on %s: %s", img_path, exc)
+    state.mark_source_status(img_path, "failed", str(exc))
+    acc.sources_processed += 1
+
+
+def _fail_extraction_error(
+    img_path: Path,
+    err: str,
+    image_stage: Path | None,
+    state: PipelineState,
+    acc: _IngestAccumulators,
+    strict: bool,
+) -> None:
+    """Record a worker-reported extraction failure and clean its staging."""
+    if strict:
+        raise RuntimeError(
+            f"--strict: aborting due to error on {img_path}: {err}"
+        )
+    state.mark_source_status(img_path, "failed", err)
+    acc.sources_processed += 1
+    if image_stage and image_stage.exists():
+        shutil.rmtree(image_stage, ignore_errors=True)
+
+
+def _score_and_drop_staging(
+    image_stage: Path | None,
+    num_passed: int,
+    model_ctx: _ScoringContext,
+    scored_dir: Path,
+    scores_csv: Path,
+    img_path: Path,
+    acc: _IngestAccumulators,
+) -> int:
+    """Score this image's tiles immediately, then drop the staging dir so
+    peak disk is bounded to one image's tiles."""
+    tiles_scored_this = 0
+    if image_stage and num_passed > 0:
+        tiles_scored_this, batch_records = _score_staged_tiles(
+            model_ctx,
+            image_stage,
+            scored_dir,
+            scores_csv,
+            source_image=img_path,
+        )
+        acc.extend_records(batch_records)
+        acc.tiles_passed += tiles_scored_this
+        acc.count_tagged_names(batch_records["names"], batch_records["passed"])
+    if image_stage and image_stage.exists():
+        shutil.rmtree(image_stage, ignore_errors=True)
+    return tiles_scored_this
+
+
+def _handle_extraction_result(
+    future,
+    img_path: Path,
+    state: PipelineState,
+    model_ctx: _ScoringContext,
+    scored_dir: Path,
+    scores_csv: Path,
+    acc: _IngestAccumulators,
+    strict: bool,
+) -> None:
+    """Consume one extract worker future: aggregate stats, score staged
+    tiles, drop the staging dir, and update source status."""
+    try:
+        image_stage, num_passed, err, per_scale = future.result()
+    except RuntimeError:
+        raise
+    except Exception as exc:
+        _fail_worker_error(img_path, exc, state, acc, strict)
+        return
+
+    # Aggregate per-scale tile statistics (both on failures
+    # with partial stats and on success).
+    for tag, (seen, passed) in per_scale.items():
+        _acc = acc.scale_stats.setdefault(tag, [0, 0, 0])
+        _acc[0] += seen
+        _acc[1] += passed
+
+    if err:
+        _fail_extraction_error(img_path, err, image_stage, state, acc, strict)
+        return
+
+    # Tier 3.6: per-image pass-rate warning
+    if num_passed == 0:
+        logger.warning(
+            "0 tiles passed signal filter for %s "
+            "(image may be too small for --tile-size, all-blur, "
+            "or all-sky)",
+            img_path.name,
+        )
+
+    tiles_scored_this = _score_and_drop_staging(
+        image_stage, num_passed, model_ctx, scored_dir, scores_csv, img_path, acc
+    )
+    state.mark_source_status(
+        img_path,
+        "scored" if tiles_scored_this > 0 else "skipped",
+    )
+    acc.sources_processed += 1
+
+
 def _process_staged_sources(
     state: PipelineState,
     sources_to_do: list[Path],
@@ -180,84 +309,14 @@ def _process_staged_sources(
             total=len(future_to_img),
             desc="Extracting tiles",
         ):
-            img_path = future_to_img[future]
-            try:
-                image_stage, num_passed, err, per_scale = future.result()
-            except RuntimeError:
-                raise
-            except Exception as exc:
-                if "disk full" in str(exc).lower():
-                    raise RuntimeError(
-                        f"{exc} The run cannot continue; fix the drive "
-                        f"and re-run with --resume."
-                    ) from exc
-                if strict:
-                    raise RuntimeError(
-                        f"--strict: aborting due to worker error on {img_path}: {exc}"
-                    ) from exc
-                logger.warning("Worker failed on %s: %s", img_path, exc)
-                state.mark_source_status(img_path, "failed", str(exc))
-                acc.sources_processed += 1
-                continue
-
-            # Aggregate per-scale tile statistics (both on failures
-            # with partial stats and on success).
-            for tag, (seen, passed) in per_scale.items():
-                _acc = acc.scale_stats.setdefault(tag, [0, 0, 0])
-                _acc[0] += seen
-                _acc[1] += passed
-
-            if err:
-                if strict:
-                    raise RuntimeError(
-                        f"--strict: aborting due to error on {img_path}: {err}"
-                    )
-                state.mark_source_status(img_path, "failed", err)
-                acc.sources_processed += 1
-                if image_stage and image_stage.exists():
-                    shutil.rmtree(image_stage, ignore_errors=True)
-                continue
-
-            # Tier 3.6: per-image pass-rate warning
-            if num_passed == 0:
-                logger.warning(
-                    "0 tiles passed signal filter for %s "
-                    "(image may be too small for --tile-size, all-blur, "
-                    "or all-sky)",
-                    img_path.name,
-                )
-
-            # Score this image's tiles immediately, then drop the staging dir.
-            tiles_scored_this = 0
-            if image_stage and num_passed > 0:
-                tiles_scored_this, batch_records = _score_staged_tiles(
-                    model_ctx,
-                    image_stage,
-                    scored_dir,
-                    scores_csv,
-                    source_image=img_path,
-                )
-                acc.extend_records(batch_records)
-                acc.tiles_passed += tiles_scored_this
-                for name, ok in zip(batch_records["names"], batch_records["passed"]):
-                    m = re.search(r"_s(\d{3})_t", name)
-                    if m is None:
-                        logger.warning("Tile name %r lacks scale tag; skipped in per-scale stats", name)
-                        continue
-                    acc.count_scale_result(f"s{m.group(1)}", ok)
-
-            # Cleanup: drop this image's staging subfolder so peak disk
-            # is bounded to one image's tiles.
-            if image_stage and image_stage.exists():
-                shutil.rmtree(image_stage, ignore_errors=True)
-
-            state.mark_source_status(
-                img_path,
-                "scored" if tiles_scored_this > 0 else "skipped",
+            _handle_extraction_result(
+                future, future_to_img[future], state, model_ctx,
+                scored_dir, scores_csv, acc, strict,
             )
-            acc.sources_processed += 1
 
 
+# ponytail: 16 params mirror the CLI surface 1:1 (explicit > hidden config
+# object). Bundle into an IngestConfig dataclass if the count grows further.
 def run_ingest(
     state: PipelineState,
     workspace: Path,
@@ -382,7 +441,6 @@ def run_ingest(
             tile_size=tile_size,
             threshold=threshold,
             calibrate=calibrate,
-            clipiqa_threshold=clipiqa_threshold,
             scale_stats=acc.scale_stats,
             gate_specs=build_gate_list(iqa_gates, clipiqa_threshold),
         )
@@ -444,10 +502,10 @@ class _ScoringContext:
         # as the first gate for backward compatibility.
         gates = list(iqa_gates or [])
         if clipiqa_model is not None and clipiqa_threshold and clipiqa_threshold > 0:
-            gates.insert(0, dict(
-                name="clipiqa", model=clipiqa_model,
-                threshold=clipiqa_threshold, lower_better=False,
-            ))
+            gates.insert(0, {
+                "name": "clipiqa", "model": clipiqa_model,
+                "threshold": clipiqa_threshold, "lower_better": False,
+            })
         self.iqa_gates = gates
         self.batch_size = batch_size
         self.io_throttle = io_throttle
@@ -515,7 +573,7 @@ def _build_scoring_context(
     for name, thr in build_gate_list(iqa_gates, clipiqa_threshold):
         metric, lower_better = _load_iqa_metric(name, device)
         loaded_gates.append(
-            dict(name=name, model=metric, threshold=thr, lower_better=lower_better)
+            {"name": name, "model": metric, "threshold": thr, "lower_better": lower_better}
         )
         logger.info(
             "IQA gate %s: threshold=%s (%s-better)",
@@ -551,11 +609,6 @@ def _init_score_csv(scores_csv: Path, gate_names: list[str]) -> None:
 
 def _empty_record() -> dict[str, list]:
     return {"raw": [], "cal": [], "names": [], "paths": [], "passed": []}
-
-
-def _extend_record(dst: dict[str, list], rec: dict[str, list]) -> None:
-    for key in ("raw", "cal", "names", "paths", "passed"):
-        dst[key].extend(rec[key])
 
 
 def _infer_icnet_scores(
@@ -699,13 +752,33 @@ def _score_staged_tiles(
             chunk = tile_paths[i : i + batch_size]
             tp, rec = _score_batch(ctx, _load_batch_items(chunk), scores_csv, source_image=source_image)
             tiles_passed_total += tp
-            _extend_record(record, rec)
+            for key in ("raw", "cal", "names", "paths", "passed"):
+                record[key].extend(rec[key])
     ctx.writer = None
     return tiles_passed_total, record
 
 
-def _write_score_artifacts(
+def _write_scale_stats(
+    scores_csv: Path, scale_stats: dict[str, list[int]] | None
+) -> None:
+    """Per-scale pass-rate stats: is each multiscale scale earning its
+    compute? (e.g. 0.25x tiles often fail the complexity gate.)"""
+    if not scale_stats:
+        return
+    scale_path = scores_csv.parent / "scale_pass_rates.txt"
+    with open(scale_path, "w") as f:
+        f.write("# per-scale tile statistics\n")
+        f.write("# tag    seen  signal_passed  icnet_passed\n\n")
+        for tag, (seen, sig, icn) in sorted(scale_stats.items()):
+            rate = sig / seen if seen else 0.0
+            f.write(
+                f"  {tag}  {seen:6d}  {sig:6d}  {icn:6d}"
+                f"  ({rate:5.1%} signal)\n"
+            )
+    logger.info("Wrote per-scale stats to %s", scale_path)
 
+
+def _write_score_artifacts(
     scores_csv: Path,
     scored_dir: Path,
     raw: list[float],
@@ -715,7 +788,6 @@ def _write_score_artifacts(
     tile_size: int,
     threshold: float,
     calibrate: bool,
-    clipiqa_threshold: float = 0.0,
     scale_stats: dict[str, list[int]] | None = None,
     gate_specs: list[tuple[str, float]] | None = None,
 ) -> None:
@@ -724,11 +796,6 @@ def _write_score_artifacts(
     Writes the score histogram (text + optional PNG), the threshold
     audit file, and the top-100 calibration outliers CSV.
     """
-    from lucid.resources.icnet_calibration import (
-        calibration_r_squared,
-        suggested_threshold,
-    )
-
     # ---- Tier 3.1: score histogram ----
     bins = [0] * 20
     for s in cal:
@@ -736,8 +803,23 @@ def _write_score_artifacts(
         bins[idx] += 1
     n_total = len(cal)
     n_pass = sum(1 for s in cal if s >= threshold)
-    n_rej = n_total - n_pass
 
+    _write_score_histogram(scores_csv, threshold, bins, n_total, n_pass)
+    _write_threshold_audit(
+        scored_dir, tile_size, threshold, calibrate, gate_specs, n_total, n_pass
+    )
+    _write_scale_stats(scores_csv, scale_stats)
+    _write_calibration_outliers(scores_csv, raw, cal, names, paths)
+
+
+def _write_score_histogram(
+    scores_csv: Path,
+    threshold: float,
+    bins: list[int],
+    n_total: int,
+    n_pass: int,
+) -> None:
+    """Tier 3.1: score histogram (text + optional matplotlib PNG)."""
     hist_path = scores_csv.parent / "histogram.txt"
     with open(hist_path, "w") as f:
         f.write("# complexity score histogram (score_calibrated)\n")
@@ -745,7 +827,7 @@ def _write_score_artifacts(
         f.write(
             f"# tiles passing threshold ({threshold:.3f}): {n_pass}\n"
         )
-        f.write(f"# tiles rejected: {n_rej}\n")
+        f.write(f"# tiles rejected: {n_total - n_pass}\n")
         f.write("# bin_width: 0.05\n\n")
         f.write("bin_start  bin_end  count  bar\n")
         for i, count in enumerate(bins):
@@ -785,7 +867,22 @@ def _write_score_artifacts(
     except ImportError:
         pass  # matplotlib is optional
 
-    # ---- Tier 3.3: threshold audit file ----
+
+def _write_threshold_audit(
+    scored_dir: Path,
+    tile_size: int,
+    threshold: float,
+    calibrate: bool,
+    gate_specs: list[tuple[str, float]] | None,
+    n_total: int,
+    n_pass: int,
+) -> None:
+    """Tier 3.3: threshold audit file."""
+    from lucid.resources.icnet_calibration import (
+        calibration_r_squared,
+        suggested_threshold,
+    )
+
     threshold_path = scored_dir / "threshold_used.txt"
     with open(threshold_path, "w") as f:
         f.write(f"tile_size: {tile_size}\n")
@@ -799,25 +896,18 @@ def _write_score_artifacts(
             f.write(f"iqa_gate_{gname}: on (thr={gthr:.4f})\n")
         f.write(f"tiles_scored: {n_total}\n")
         f.write(f"tiles_passing: {n_pass}\n")
-        f.write(f"tiles_rejected: {n_rej}\n")
+        f.write(f"tiles_rejected: {n_total - n_pass}\n")
     logger.info("Wrote threshold audit to %s", threshold_path)
 
-    # ---- Per-scale pass-rate stats: is each multiscale scale earning
-    # its compute? (e.g. 0.25x tiles often fail the complexity gate.)
-    if scale_stats:
-        scale_path = scores_csv.parent / "scale_pass_rates.txt"
-        with open(scale_path, "w") as f:
-            f.write("# per-scale tile statistics\n")
-            f.write("# tag    seen  signal_passed  icnet_passed\n\n")
-            for tag, (seen, sig, icn) in sorted(scale_stats.items()):
-                rate = sig / seen if seen else 0.0
-                f.write(
-                    f"  {tag}  {seen:6d}  {sig:6d}  {icn:6d}"
-                    f"  ({rate:5.1%} signal)\n"
-                )
-        logger.info("Wrote per-scale stats to %s", scale_path)
 
-    # ---- Tier 3.5: top-100 calibration outliers ----
+def _write_calibration_outliers(
+    scores_csv: Path,
+    raw: list[float],
+    cal: list[float],
+    names: list[str],
+    paths: list[str],
+) -> None:
+    """Tier 3.5: top-100 calibration outliers CSV."""
     outliers = [
         (abs(r - c), n, p, r, c)
         for n, p, r, c in zip(names, paths, raw, cal)

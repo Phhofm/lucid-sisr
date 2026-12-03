@@ -9,27 +9,23 @@ __version__ = "3.1.2"
 # Lazy imports: only load torch-dependent modules when actually needed.
 # This allows `import lucid` to succeed in environments without torch
 # (e.g., CI runners that only run non-torch tests).
+_LAZY_EXPORTS = {
+    "run_pipeline": ".pipeline",
+    "ensure_model_downloaded": ".models",
+    "get_default_model_path": ".models",
+}
 
 
 def __getattr__(name: str):
-    if name == "run_pipeline":
-        from .pipeline import run_pipeline
+    module = _LAZY_EXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    import importlib
 
-        return run_pipeline
-    if name == "ensure_model_downloaded":
-        from .models import ensure_model_downloaded
-
-        return ensure_model_downloaded
-    if name == "get_default_model_path":
-        from .models import get_default_model_path
-
-        return get_default_model_path
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(importlib.import_module(module, __name__), name)
+    globals()[name] = value  # cache for subsequent lookups
+    return value
 
 
 def __dir__():
-    return list(globals().keys()) + [
-        "run_pipeline",
-        "ensure_model_downloaded",
-        "get_default_model_path",
-    ]
+    return sorted(set(list(globals().keys()) + list(_LAZY_EXPORTS)))

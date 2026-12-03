@@ -127,14 +127,14 @@ def _auto_pick() -> str:
 
 def _honour_explicit(pref: str) -> str:
     """Return ``pref`` if the corresponding accelerator is available, else CPU."""
-    if pref == "cuda" and not torch.cuda.is_available():
-        logger.warning("CUDA requested but unavailable; falling back to CPU.")
-        return "cpu"
-    if pref == "xpu" and not _xpu_available():
-        logger.warning("XPU requested but unavailable; falling back to CPU.")
-        return "cpu"
-    if pref == "mps" and not _mps_available():
-        logger.warning("MPS requested but unavailable; falling back to CPU.")
+    availability = {
+        "cuda": lambda: torch.cuda.is_available(),
+        "xpu": _xpu_available,
+        "mps": _mps_available,
+    }
+    check = availability.get(pref)
+    if check is not None and not check():
+        logger.warning("%s requested but unavailable; falling back to CPU.", pref.upper())
         return "cpu"
     return pref
 

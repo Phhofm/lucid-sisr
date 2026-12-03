@@ -113,12 +113,6 @@ class PipelineState:
                 (status, error_msg, str(source)),
             )
 
-    def is_source_done(self, source: Path) -> bool:
-        with self.get_cursor() as cur:
-            cur.execute("SELECT status FROM sources WHERE source_path = ?", (str(source),))
-            row = cur.fetchone()
-            return row is not None and row[0] in ("scored", "finalized", "skipped")
-
     def get_pending_sources(self, all_sources: list[Path]) -> list[Path]:
         """Filter a list of source paths to only those still needing processing.
 
@@ -134,11 +128,6 @@ class PipelineState:
             )
             done = {r[0] for r in cur.fetchall()}
         return [p for p in all_sources if str(p) not in done]
-
-    def get_completed_sources(self) -> list[str]:
-        with self.get_cursor() as cur:
-            cur.execute("SELECT source_path FROM sources WHERE status = 'finalized'")
-            return [r[0] for r in cur.fetchall()]
 
     def close(self) -> None:
         if self._conn:

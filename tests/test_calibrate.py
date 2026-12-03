@@ -1,25 +1,32 @@
 """lucid-calibrate wrapper: argv resolution + script-missing fallback."""
 from pathlib import Path
 
+import pytest
+
 import lucid.calibrate as cal
 
 
-def test_resolve_argv_appends_default_output_when_present(tmp_path, monkeypatch):
+@pytest.fixture
+def calibrated_repo(tmp_path):
+    """A repo layout with the shipped calibration JSON present."""
     resources = tmp_path / "lucid" / "resources"
     resources.mkdir(parents=True)
     (resources / "icnet_calibration.json").write_text("{}")
-    argv = cal._resolve_argv(["--input", "x"], tmp_path)
+    return tmp_path
+
+
+def test_resolve_argv_appends_default_output_when_present(calibrated_repo):
+    argv = cal._resolve_argv(["--input", "x"], calibrated_repo)
     assert argv == [
         "--input", "x", "--output",
-        str(tmp_path / "lucid" / "resources" / "icnet_calibration.json"),
+        str(calibrated_repo / "lucid" / "resources" / "icnet_calibration.json"),
     ]
 
 
-def test_resolve_argv_keeps_explicit_output(tmp_path, monkeypatch):
-    resources = tmp_path / "lucid" / "resources"
-    resources.mkdir(parents=True)
-    (resources / "icnet_calibration.json").write_text("{}")
-    argv = cal._resolve_argv(["--input", "x", "--output", "custom.json"], tmp_path)
+def test_resolve_argv_keeps_explicit_output(calibrated_repo):
+    argv = cal._resolve_argv(
+        ["--input", "x", "--output", "custom.json"], calibrated_repo
+    )
     assert argv == ["--input", "x", "--output", "custom.json"]
 
 
