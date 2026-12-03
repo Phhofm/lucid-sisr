@@ -14,6 +14,18 @@ import sys
 from pathlib import Path
 
 
+def _resolve_argv(argv: list[str], repo_root: Path) -> list[str]:
+    """Default ``--output`` to the installed calibration JSON so a user can
+    run ``lucid-calibrate --input /my/folder`` without having to think about
+    where to write."""
+    if "--output" in argv or "-o" in argv:
+        return argv
+    default_out = repo_root / "lucid" / "resources" / "icnet_calibration.json"
+    if default_out.exists():
+        return [*argv, "--output", str(default_out)]
+    return argv
+
+
 def main() -> int:
     pkg_root = Path(__file__).resolve().parent
     candidates = [
@@ -39,13 +51,7 @@ def main() -> int:
     # installed calibration JSON so a user can run
     #   lucid-calibrate --input /my/folder
     # without having to think about where to write.
-    argv = sys.argv[1:]
-    if "--output" not in argv and "-o" not in argv:
-        default_out = (
-            repo_root / "lucid" / "resources" / "icnet_calibration.json"
-        )
-        if default_out.exists():
-            argv = [*argv, "--output", str(default_out)]
+    argv = _resolve_argv(sys.argv[1:], repo_root)
 
     sys.path.insert(0, str(scripts_dir))
     from calibrate_icnet import main as _main  # type: ignore[import-not-found]  # sibling script, not a package module

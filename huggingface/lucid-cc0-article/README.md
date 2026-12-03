@@ -112,7 +112,7 @@ This replaces human-centric quality metrics with a learned measure of what's use
 
 ## DiverSeg-IP Validation
 
-The community found that [DiverSEG-IP](https://github.com/tinglyfeng/DiverSeg) — which uses semantic segmentation to curate training data — produced strong validation results. I trained on LUCID-filtered datasets from the same sources (ImageNet+PASS) and compared:
+The community found that [DiverSEG-IP](https://github.com/gohtanii/DiverSeg-dataset) — which uses semantic segmentation to curate training data — produced strong validation results. I trained on LUCID-filtered datasets from the same sources (ImageNet+PASS) and compared:
 
 | Aspect | DiverSEG-IP | LUCID |
 | --- | --- | --- |

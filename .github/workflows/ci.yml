@@ -27,5 +27,7 @@ jobs:
         run: pip install -e ".[dev]"
       - name: Lint
         run: ruff check .
+      - name: Type check
+        run: mypy lucid/
       - name: Test
         run: pytest -q

@@ -1,0 +1,18 @@
+# polycheck configuration — durable triage verdicts from the 2026-12-02
+# deep scan (polycheck 0.3.34). Every entry below was verified against the
+# code before being recorded here.
+disable:
+  # mypy moved to CI as `mypy lucid/`: polycheck passes explicit file lists,
+  # where pyproject [tool.mypy] exclude does not apply — and scripts/ops are
+  # ops-policy excluded (same standard as ruff). CI covers the package.
+  - mypy
+suppress:
+  # False positive: torch.hub.load_state_dict_from_url is called with
+  # weights_only=True; all four torch.load sites in the repo do the same.
+  - pickles-in-pytorch@lucid/models/__init__.py
+  # False positive: the f-string interpolates only "?" placeholders built
+  # with ",".join; all values are passed as a bound parameter list.
+  - sqlalchemy-execute-raw-query@lucid/state.py
+  # Intentional: lucid.core's PEP 562 lazy-export resolves module names from
+  # a hardcoded internal map (_LAZY_EXPORTS), never from user input.
+  - non-literal-import@lucid/core/__init__.py

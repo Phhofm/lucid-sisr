@@ -55,7 +55,7 @@ This replaces human-centric metrics with a learned measure of what's useful for 
 
 ## DiverSEG Inspiration (Without Segmentation)
 
-LUCID draws inspiration from [DiverSEG](https://github.com/tinglyfeng/DiverSeg) but achieves similar results WITHOUT semantic segmentation:
+LUCID draws inspiration from [DiverSEG](https://github.com/gohtanii/DiverSeg-dataset) but achieves similar results WITHOUT semantic segmentation:
 
 | Aspect | DiverSEG | LUCID |
 | --- | --- | --- |

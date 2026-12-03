@@ -153,4 +153,4 @@ That's the boring move. It is also, in my experience, the move that ships workin
 
 ---
 
-*Tools used in this post: ruff 0.15, mypy 2.1, semgrep 1.165, SonarQube 9.9 LTS Community, Docker. Worked example: [lucid-sisr](https://github.com/lucid-sisr/lucid-sisr), a 1,400-line Python SISR dataset filtering pipeline. Full triage report in `reports/TRIAGE.md`; deferred items in `reports/DEFERRED.md`.*
+*Tools used in this post: ruff 0.15, mypy 2.1, semgrep 1.165, SonarQube 9.9 LTS Community, Docker. Worked example: [lucid-sisr](https://github.com/Phhofm/lucid-sisr), a 1,400-line Python SISR dataset filtering pipeline. Full triage report in `reports/TRIAGE.md`; deferred items in `reports/DEFERRED.md`.*

@@ -60,6 +60,8 @@ dev = [
     # Pinned exact: new ruff minors add lint rules and break CI unprompted.
     # Bump deliberately, fix findings in the same commit.
     "ruff==0.17.2",
+    # Pinned exact: same drift policy as ruff. Gate scope: `mypy lucid/`.
+    "mypy==2.4.1",
 ]
 all = ["hnswlib>=0.7", "matplotlib>=3.7", "pyiqa>=0.1.10"]
 
@@ -132,3 +134,7 @@ module = [
     "torchvision.*",
 ]
 ignore_missing_imports = true
+
+[tool.coverage.run]
+# Tkinter GUI needs a display; verified manually, not unit-testable headless.
+omit = ["lucid/gui.py"]

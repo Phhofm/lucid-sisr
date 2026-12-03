@@ -1,0 +1,5 @@
+# lychee link checker config.
+# huggingface/ holds Hub-resident dataset cards: root-relative links
+# (/blog/community), screenshots and forward references (lucid_cc0) resolve
+# only on the Hub itself, so local checks there are meaningless.
+exclude_path = ["huggingface", "polycheck-reports"]
