@@ -123,15 +123,12 @@ def suggest_gate_thresholds(
     return out
 
 
-def calibrate_gates(
-    input_dir: Path,
-    tile_size: int,
-    percentile: float,
-    icnet_path: Path | None = None,
-) -> dict[str, float]:
-    """Scan a reference folder and return suggested THRESHOLDS overrides."""
-    import json
+def _measure_reference(
+    input_dir: Path, tile_size: int, rng: "np.random.Generator"
+) -> tuple[dict[str, list[float]], list["np.ndarray"], int, int]:
+    """Sample signal-metric values over random crops of the reference set.
 
+    Returns ``(values, all_crops, n_measured, n_files)``."""
     import cv2
 
     exts = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"}
@@ -139,9 +136,6 @@ def calibrate_gates(
     if not files:
         raise FileNotFoundError(f"No images found in {input_dir}")
 
-    from lucid.core.metrics import THRESHOLDS
-
-    rng = np.random.default_rng(0)
     values: dict[str, list[float]] = {g: [] for g in _GATES}
     all_crops: list[np.ndarray] = []
     n_measured = 0
@@ -162,11 +156,23 @@ def calibrate_gates(
         raise RuntimeError(
             f"No {tile_size}px crops measurable in {input_dir}; images too small?"
         )
+    return values, all_crops, n_measured, len(files)
 
-    suggested = suggest_gate_thresholds(values, percentile)
+
+def _print_gate_report(
+    values: dict[str, list[float]],
+    n_measured: int,
+    n_files: int,
+    percentile: float,
+    suggested: dict[str, float],
+) -> None:
+    """Print the per-gate percentile table plus the suggested overrides."""
+    import json
+
+    from lucid.core.metrics import THRESHOLDS
 
     pct = np.percentile
-    print(f"\nCalibrated on {n_measured} crops from {len(files)} images (p{percentile:g}):")
+    print(f"\nCalibrated on {n_measured} crops from {n_files} images (p{percentile:g}):")
     print(f"{'metric':<12} {'p1':>9} {'p50':>9} {'p99':>9} {'current':>9} {'ref-kept':>9}")
     for gate, (direction, _) in _GATES.items():
         d = values[gate]
@@ -184,6 +190,22 @@ def calibrate_gates(
     print("\nIf the reference set matches your target GT quality, adopt:")
     print(json.dumps(suggested, indent=2))
     print("-> paste into THRESHOLDS in lucid/core/metrics.py")
+
+
+def calibrate_gates(
+    input_dir: Path,
+    tile_size: int,
+    percentile: float,
+    icnet_path: Path | None = None,
+) -> dict[str, float]:
+    """Scan a reference folder and return suggested THRESHOLDS overrides."""
+    rng = np.random.default_rng(0)
+    values, all_crops, n_measured, n_files = _measure_reference(
+        input_dir, tile_size, rng
+    )
+
+    suggested = suggest_gate_thresholds(values, percentile)
+    _print_gate_report(values, n_measured, n_files, percentile, suggested)
 
     from lucid.models import get_default_model_path
 
