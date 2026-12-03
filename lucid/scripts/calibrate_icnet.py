@@ -95,6 +95,63 @@ def score_tiles(
     return score.detach().cpu().float().numpy()
 
 
+def _load_icnet_models(
+    sizes: tuple[int, ...],
+    weights_path: Path,
+    device: torch.device,
+    use_half: bool,
+) -> dict[int, "ICNet"]:
+    """Pre-load one model per size; sharing across sizes is not allowed by
+    the current forward() assert. Memory cost is small (~2x ResNet-18 ≈
+    200 MB)."""
+    models: dict[int, ICNet] = {}
+    for size in sizes:
+        m = ICNet(is_pretrain=False, size1=size, size2=size // 2)
+        m.load_state_dict(
+            torch.load(str(weights_path), map_location=device, weights_only=True)
+        )
+        m.to(device).eval()
+        if use_half:
+            m.half()
+        models[size] = m
+    logger.info("Loaded %d ICNet instances (one per size)", len(models))
+    return models
+
+
+def _crop_into_tiles(crop1024: "np.ndarray", size: int) -> list["np.ndarray"]:
+    """Split a 1024px crop into ``size``-px tiles (identity for 1024)."""
+    if size == 1024:
+        return [crop1024]
+    tiles: list[np.ndarray] = []
+    for ty in range(0, 1024, size):
+        for tx in range(0, 1024, size):
+            tiles.append(crop1024[ty : ty + size, tx : tx + size])
+    return tiles
+
+
+def _observe_crops(
+    crops: list[tuple[int, int, "np.ndarray"]],
+    img_path: Path,
+    models: dict[int, "ICNet"],
+    sizes: tuple[int, ...],
+    device: torch.device,
+    observations: list[PairedObservation],
+) -> None:
+    """Score every crop at every size and append paired observations."""
+    for x_off, y_off, crop1024 in crops:
+        scores: dict[str, float] = {}
+        for size in sizes:
+            raw = score_tiles(models[size], _crop_into_tiles(crop1024, size), device)
+            scores[str(size)] = float(raw.mean()) if raw.size else 0.0
+        observations.append(
+            PairedObservation(
+                source_image=img_path.name,
+                crop_xy=(int(x_off), int(y_off)),
+                scores=scores,
+            )
+        )
+
+
 def compute_observations(
     input_dir: Path,
     sizes: tuple[int, ...],
@@ -123,19 +180,7 @@ def compute_observations(
         "Found %d images; sampling %d crops each", len(image_paths), crops_per_image
     )
 
-    # Pre-load one model per size; sharing across sizes is not allowed by the
-    # current forward() assert. Memory cost is small (~2x ResNet-18 ≈ 200 MB).
-    models: dict[int, ICNet] = {}
-    for size in sizes:
-        m = ICNet(is_pretrain=False, size1=size, size2=size // 2)
-        m.load_state_dict(
-            torch.load(str(weights_path), map_location=device, weights_only=True)
-        )
-        m.to(device).eval()
-        if use_half:
-            m.half()
-        models[size] = m
-    logger.info("Loaded %d ICNet instances (one per size)", len(models))
+    models = _load_icnet_models(sizes, weights_path, device, use_half)
 
     observations: list[PairedObservation] = []
     for img_path in image_paths:
@@ -146,26 +191,7 @@ def compute_observations(
         crops = extract_random_crops(bgr, 1024, crops_per_image, rng)
         if not crops:
             continue
-        for x_off, y_off, crop1024 in crops:
-            scores: dict[str, float] = {}
-            for size in sizes:
-                model = models[size]
-                if size == 1024:
-                    tiles = [crop1024]
-                else:
-                    tiles = []
-                    for ty in range(0, 1024, size):
-                        for tx in range(0, 1024, size):
-                            tiles.append(crop1024[ty : ty + size, tx : tx + size])
-                raw = score_tiles(model, tiles, device)
-                scores[str(size)] = float(raw.mean()) if raw.size else 0.0
-            observations.append(
-                PairedObservation(
-                    source_image=img_path.name,
-                    crop_xy=(int(x_off), int(y_off)),
-                    scores=scores,
-                )
-            )
+        _observe_crops(crops, img_path, models, sizes, device, observations)
         logger.info("  %s: %d paired observations", img_path.name, len(crops))
     return observations
 
