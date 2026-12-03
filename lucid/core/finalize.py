@@ -22,6 +22,87 @@ def source_stem_for_tile(tile_stem: str) -> str | None:
     return m.group("stem") if m else None
 
 
+def _finalize_one(
+    p: Path,
+    tiles_dir: Path,
+    index: int,
+    tag: str,
+    move: bool,
+    dry_run: bool,
+    simple_names: bool,
+) -> str | None:
+    """Move or copy one tile to its sequential name. Returns the new
+    name, or None when the tile was skipped."""
+    new_name = (
+        f"{index:05d}.png" if simple_names else f"{index:05d}_{tag}.png"
+    )
+    dst = tiles_dir / new_name
+    if not dry_run:
+        try:
+            if move:
+                shutil.move(str(p), str(dst))
+            else:
+                shutil.copy2(str(p), str(dst))
+        except OSError as exc:
+            if exc.errno == 28:  # ENOSPC
+                raise RuntimeError(
+                    f"Disk full while finalizing: {exc}. Free space and "
+                    "re-run with --resume; already-finalized tiles are kept."
+                ) from exc
+            logger.warning("Could not finalize %s: %s", p, exc)
+            return None
+    return new_name
+
+
+def _enrich_lineage_records(
+    records: list[dict[str, str]],
+    per_image_stats: dict[str, dict[str, float]],
+    tile_to_source: dict[str, str],
+) -> None:
+    """Tier 3.4: enrich lineage records with per-image complexity stats
+    from the scores CSV (if available) so users can spot images where
+    every tile was marginal."""
+    for rec in records:
+        tile_name = rec["original_name"]
+        stem = source_stem_for_tile(tile_name)
+        if stem is None:
+            stem = tile_name.rsplit(".", 1)[0]
+        stats = per_image_stats.get(stem, {})
+        rec["source_image_min_complexity"] = str(stats.get("min", ""))
+        rec["source_image_mean_complexity"] = str(stats.get("mean", ""))
+        rec["source_image_max_complexity"] = str(stats.get("max", ""))
+        rec["source_image_tiles_kept"] = str(stats.get("count", ""))
+        # Use true source path from scores CSV if available
+        true_source = tile_to_source.get(tile_name)
+        if true_source:
+            rec["original_path"] = true_source
+
+
+def _write_lineage_csv(
+    lineage_path: Path, records: list[dict[str, str]], input_dir: Path
+) -> None:
+    """Append the finalized-tile records to master_lineage.csv."""
+    file_exists = lineage_path.exists()
+    per_image_stats, tile_to_source = _collect_per_image_stats(input_dir)
+    _enrich_lineage_records(records, per_image_stats, tile_to_source)
+    fields = [
+        "id",
+        "final_name",
+        "source_dataset",
+        "original_name",
+        "original_path",
+        "source_image_min_complexity",
+        "source_image_mean_complexity",
+        "source_image_max_complexity",
+        "source_image_tiles_kept",
+    ]
+    with open(lineage_path, "a" if file_exists else "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fields)
+        if not file_exists:
+            writer.writeheader()
+        writer.writerows(records)
+
+
 def run_finalize(
     input_dir: Path,
     output_dir: Path,
@@ -73,27 +154,11 @@ def run_finalize(
 
     for p in tqdm(all_pngs, desc="Finalizing"):
         tag = _tag_for_tile(p, fallback_tag)
-
-        new_name = (
-            f"{start_index:05d}.png" if simple_names else f"{start_index:05d}_{tag}.png"
+        new_name = _finalize_one(
+            p, tiles_dir, start_index, tag, move, dry_run, simple_names
         )
-        dst = tiles_dir / new_name
-
-        if not dry_run:
-            try:
-                if move:
-                    shutil.move(str(p), str(dst))
-                else:
-                    shutil.copy2(str(p), str(dst))
-            except OSError as exc:
-                if exc.errno == 28:  # ENOSPC
-                    raise RuntimeError(
-                        f"Disk full while finalizing: {exc}. Free space and "
-                        "re-run with --resume; already-finalized tiles are kept."
-                    ) from exc
-                logger.warning("Could not finalize %s: %s", p, exc)
-                continue
-
+        if new_name is None:
+            continue
         records.append(
             {
                 "id": str(start_index),
@@ -108,40 +173,7 @@ def run_finalize(
 
     # Append to lineage CSV
     if records and not dry_run:
-        file_exists = lineage_path.exists()
-        # Tier 3.4: enrich with per-image complexity stats from the scores CSV
-        # (if available) so users can spot images where every tile was marginal.
-        per_image_stats, tile_to_source = _collect_per_image_stats(input_dir)
-        fields = [
-            "id",
-            "final_name",
-            "source_dataset",
-            "original_name",
-            "original_path",
-            "source_image_min_complexity",
-            "source_image_mean_complexity",
-            "source_image_max_complexity",
-            "source_image_tiles_kept",
-        ]
-        for rec in records:
-            tile_name = rec["original_name"]
-            stem = source_stem_for_tile(tile_name)
-            if stem is None:
-                stem = tile_name.rsplit(".", 1)[0]
-            stats = per_image_stats.get(stem, {})
-            rec["source_image_min_complexity"] = str(stats.get("min", ""))
-            rec["source_image_mean_complexity"] = str(stats.get("mean", ""))
-            rec["source_image_max_complexity"] = str(stats.get("max", ""))
-            rec["source_image_tiles_kept"] = str(stats.get("count", ""))
-            # Use true source path from scores CSV if available
-            true_source = tile_to_source.get(tile_name)
-            if true_source:
-                rec["original_path"] = true_source
-        with open(lineage_path, "a" if file_exists else "w", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=fields)
-            if not file_exists:
-                writer.writeheader()
-            writer.writerows(records)
+        _write_lineage_csv(lineage_path, records, input_dir)
 
     logger.info("Finalized %d tiles to %s", kept, output_dir)
     return kept
