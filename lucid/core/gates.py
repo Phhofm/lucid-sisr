@@ -44,6 +44,38 @@ def _load_iqa_metric(name: str, device: str):
 
 
 
+def _score_gate_subbatch(g: dict, gate_input) -> "np.ndarray":
+    """Score ``gate_input`` through one gate, chunked to the VRAM-safe
+    sub-batch size."""
+    parts = []
+    for k in range(0, len(gate_input), _IQA_MAX_BATCH):
+        parts.append(
+            g["model"](gate_input[k : k + _IQA_MAX_BATCH])
+            .flatten().cpu().float().numpy()
+        )
+    return parts[0] if len(parts) == 1 else np.concatenate(parts)
+
+
+def _apply_gate_verdict(
+    alive: list[int],
+    gate_scores: dict[str, list[float]],
+    g: dict,
+    scores: "np.ndarray",
+) -> list[int]:
+    """Record one gate's scores per tile and drop tiles that fail it
+    (direction-aware)."""
+    for pos, val in zip(alive, scores):
+        gate_scores[g["name"]][pos] = float(val)
+        ok = (
+            float(val) <= g["threshold"]
+            if g["lower_better"]
+            else float(val) >= g["threshold"]
+        )
+        if not ok:
+            alive = [a for a in alive if a != pos]
+    return alive
+
+
 def run_gate_cascade(
     gates: list[dict], stacked, n_tiles: int
 ) -> tuple[set[int], dict[str, list[float]]]:
@@ -68,13 +100,7 @@ def run_gate_cascade(
                     break
                 sub = gate_input[torch.tensor(alive)]
                 try:
-                    parts = []
-                    for k in range(0, len(sub), _IQA_MAX_BATCH):
-                        parts.append(
-                            g["model"](sub[k : k + _IQA_MAX_BATCH])
-                            .flatten().cpu().float().numpy()
-                        )
-                    s = parts[0] if len(parts) == 1 else np.concatenate(parts)
+                    s = _score_gate_subbatch(g, sub)
                 except Exception as exc:
                     logger.warning(
                         "IQA gate %s failed (%s); rejecting %d unverified tiles",
@@ -82,13 +108,5 @@ def run_gate_cascade(
                     )
                     alive = []
                     break
-                for pos, val in zip(alive, s):
-                    gate_scores[g["name"]][pos] = float(val)
-                    ok = (
-                        float(val) <= g["threshold"]
-                        if g["lower_better"]
-                        else float(val) >= g["threshold"]
-                    )
-                    if not ok:
-                        alive = [a for a in alive if a != pos]
+                alive = _apply_gate_verdict(alive, gate_scores, g, s)
     return set(alive), gate_scores
