@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lucid-sisr"
-version = "3.0.0"
+version = "3.6.0"
 description = "Mathematical Integrity Filtering for SISR Datasets"
 readme = "README.md"
 license = "MIT"

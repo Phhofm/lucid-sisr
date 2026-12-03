@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [3.6.0] - 2026-12-02
+
+### Removed
+
+- **`[directml]` extra**: upstream `torch-directml` is frozen (last dev
+  build 2024-09, pins a CVE-carrying torch 2.4.1) and was never validated.
+  The runtime device detection still works when `torch-directml` is
+  installed manually. AMD/Intel users: use ROCm torch wheels or `[xpu]`.
+
+### Changed
+
+- **Release hygiene pass** (polycheck deep scan, 2500+ findings triaged to
+  zero CRITICAL/HIGH): CI actions pinned to commit SHAs, least-privilege
+  workflow permissions, `mypy lucid/` as a CI gate, `ruff` and `mypy`
+  pinned exactly in `[dev]`, cspell + markdownlint + deptry configs, dead
+  code removed, ingest/dedupe/finalize/pipeline decomposed into named
+  phase helpers.
+
 ## [3.5.4] - 2026-11-10
 
 ### Fixed
