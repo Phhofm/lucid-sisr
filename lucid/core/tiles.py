@@ -35,6 +35,49 @@ def _resample(arr: np.ndarray, new_w: int, new_h: int) -> np.ndarray:
     im = Image.fromarray(arr)
     return np.array(im.resize((new_w, new_h), Image.Resampling.BICUBIC), dtype=np.uint8)
 
+def _extract_scale_tiles(
+    tile_img: "np.ndarray",
+    tag: str,
+    name_base: str,
+    tile_size: int,
+    image_stage: Path,
+    seen_hashes: set[int],
+) -> tuple[int, int, int]:
+    """Cut one scale's grid of tiles and write signal-passing ones to
+    staging. Returns ``(seen, signal_passed, duplicates_dropped)`` where
+    ``seen`` counts every tile cut from the grid."""
+    th, tw, _ = tile_img.shape
+    seen = signal_passed = dup_dropped = 0
+    for y in range(th // tile_size):
+        for x in range(tw // tile_size):
+            tile = tile_img[
+                y * tile_size : (y + 1) * tile_size,
+                x * tile_size : (x + 1) * tile_size,
+            ]
+            seen += 1
+            gray = cv2.cvtColor(tile, cv2.COLOR_RGB2GRAY)
+
+            metrics, passes = measure_all(gray)
+            if not passes:
+                continue
+
+            # Tier 2.3: drop pixel-identical boundary tiles
+            h_digest = tile_digest(tile)
+            if h_digest is not None:
+                if h_digest in seen_hashes:
+                    dup_dropped += 1
+                    continue
+                seen_hashes.add(h_digest)
+
+            tile_name = f"{name_base}_t{y}_{x}.png"
+            write_tile_checked(
+                image_stage / tile_name,
+                tile,  # RGB in, BGR conversion handled inside
+            )
+            signal_passed += 1
+    return seen, signal_passed, dup_dropped
+
+
 def extract_tiles_to_staging(
     img_path: Path,
     tile_size: int,
@@ -72,37 +115,12 @@ def extract_tiles_to_staging(
             if scale == 1.0
             else _resample(img_np, int(w * scale), int(h * scale))
         )
-        th, tw, _ = tile_img.shape
         name_base = f"{img_path.stem}_{tag}"
 
-        seen = signal_passed = 0
-        for y in range(th // tile_size):
-            for x in range(tw // tile_size):
-                tile = tile_img[
-                    y * tile_size : (y + 1) * tile_size,
-                    x * tile_size : (x + 1) * tile_size,
-                ]
-                seen += 1
-                gray = cv2.cvtColor(tile, cv2.COLOR_RGB2GRAY)
-
-                metrics, passes = measure_all(gray)
-                if not passes:
-                    continue
-
-                # Tier 2.3: drop pixel-identical boundary tiles
-                h_digest = tile_digest(tile)
-                if h_digest is not None:
-                    if h_digest in seen_hashes:
-                        dup_count += 1
-                        continue
-                    seen_hashes.add(h_digest)
-
-                tile_name = f"{name_base}_t{y}_{x}.png"
-                write_tile_checked(
-                    image_stage / tile_name,
-                    tile,  # RGB in, BGR conversion handled inside
-                )
-                signal_passed += 1
+        seen, signal_passed, dup_dropped = _extract_scale_tiles(
+            tile_img, tag, name_base, tile_size, image_stage, seen_hashes
+        )
+        dup_count += dup_dropped
         total_passed += signal_passed
         scale_stats[tag] = (seen, signal_passed)
 
