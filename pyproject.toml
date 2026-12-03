@@ -50,6 +50,9 @@ xpu = ["intel-extension-for-pytorch>=2.3"]
 # records the version range to look for.
 rocm = []
 # Windows DirectML (last-resort acceleration on AMD/Intel iGPUs).
+# Upstream torch-directml is frozen at 0.2.5-dev and pins torch==2.4.1
+# (CVE-carrying); pip-audit deliberately excludes this extra from its
+# default audit — see .polycheck-pip-audit-reqs.txt.
 directml = ["torch-directml>=0.2"]
 # matplotlib score-histogram plot in `lucid.core.filtering._write_score_artifacts`.
 # Wrapped in try/except — LUCID runs fine without it, but the plot is

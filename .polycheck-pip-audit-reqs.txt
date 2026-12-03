@@ -1,3 +1,12 @@
+# Audit target for pip-audit (polycheck): the dependency set a default user
+# installs (main + dev + optional quality features).
+#
+# Deliberately EXCLUDED: the [xpu] and [directml] platform extras. They pin
+# mutually exclusive torch builds (torch-directml upstream is frozen at
+# 0.2.5-dev and requires torch==2.4.1, which carries known CVEs). Those
+# extras are opt-in last-resort paths for non-CUDA hardware; co-resolving
+# them with the CUDA default misrepresents the default install's risk.
+# Re-evaluate when torch-directml ships a build for a current torch.
 numpy>=1.24
 opencv-python>=4.8
 pillow>=10.0
@@ -7,10 +16,9 @@ torch>=2.0
 torchvision>=0.15
 tqdm>=4.65
 xxhash>=3.0
+pyiqa>=0.1.16
 hnswlib>=0.7
-intel-extension-for-pytorch>=2.3
-torch-directml>=0.2
 matplotlib>=3.7
 pytest>=7.0
-ruff>=0.2
-hnswlib>=0.7
+ruff==0.17.2
+mypy==2.4.1
