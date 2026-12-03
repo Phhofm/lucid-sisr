@@ -184,6 +184,164 @@ def _trim_bottom(
     return ranked[n_drop:], len(moved)
 
 
+def _seed_dedupe_pool(
+    seed_embeddings: "torch.Tensor | None",
+    use_hnsw: bool,
+    n_tiles: int,
+    device: str,
+) -> tuple["_HNSWIndex | None", "torch.Tensor | None"]:
+    """Pre-populate the comparison pool with prior-corpus embeddings.
+
+    Returns ``(hnsw_index, unique_pool)``; exactly one is active."""
+    if seed_embeddings is None or not len(seed_embeddings):
+        return None, torch.empty((0, FEATURE_DIM), device=device)
+    seed_n = int(len(seed_embeddings))
+    logger.info("Seeding dedupe pool with %d prior-corpus embeddings", seed_n)
+    if use_hnsw:
+        hnsw_index = _HNSWIndex(
+            max_elements=seed_n + max(2 * n_tiles, 100_000)
+        )
+        for row in seed_embeddings:
+            hnsw_index.add(row[None].cpu().numpy().astype(np.float32))
+        return hnsw_index, None
+    return None, seed_embeddings.to(device=device, dtype=torch.float32)
+
+
+def _decode_batch(
+    batch: list[Path], preprocess: "transforms.Compose"
+) -> tuple[list["torch.Tensor"], list[Path]]:
+    """Parallel decode + preprocessing on CPU (I/O bound). Unreadable or
+    oversized tiles are dropped from both outputs."""
+    def _tile_tensor(p: Path) -> torch.Tensor | None:
+        try:
+            with Image.open(p) as im:
+                w, h = im.size
+                if w > MAX_IMAGE_DIM or h > MAX_IMAGE_DIM:
+                    return None
+                return preprocess(im.convert("RGB"))
+        except Exception as exc:
+            logger.warning("Skipping unreadable tile %s: %s", p, exc)
+            return None
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        decoded = list(pool.map(_tile_tensor, batch))
+    tensors = [t for t in decoded if t is not None]
+    valid = [p for p, t in zip(batch, decoded) if t is not None]
+    return tensors, valid
+
+
+def _extract_features(
+    model: nn.Module, tensors: list["torch.Tensor"], device: str
+) -> tuple["torch.Tensor", "torch.Tensor"]:
+    """Compute L2-normalized FP32 features; features are computed in FP16
+    on CUDA/XPU."""
+    feat = torch.stack(tensors).to(device)
+    if device.startswith(("cuda", "xpu")):
+        feat = feat.half()
+    with torch.no_grad():
+        features = model(feat).squeeze()
+        if features.dim() == 1:
+            features = features.unsqueeze(0)
+        features = features.float()
+        features = nn.functional.normalize(features, p=2, dim=1)
+    return feat, features
+
+
+def _match_tile(
+    hnsw_index: "_HNSWIndex | None",
+    unique_pool: "torch.Tensor | None",
+    feature: "torch.Tensor",
+    threshold: float,
+) -> tuple[bool, "torch.Tensor | None"]:
+    """Compare one tile against everything accepted so far. Returns
+    ``(is_duplicate, updated_pool)``; a brute-force pool grows when the
+    tile is accepted. ``unique_pool`` is None (and passed through) while
+    the hnsw index is active."""
+    if hnsw_index is not None:
+        f_cpu = feature.detach().cpu().numpy().astype(np.float32)
+        max_sim = float(hnsw_index.max_cosine_similarity(f_cpu)[0])
+        return max_sim > threshold, unique_pool
+    # Invariant: the pool is None only while the hnsw index is active.
+    assert unique_pool is not None
+    max_sim = float(_brute_force_max_sims(feature, unique_pool)[0])
+    if max_sim > threshold:
+        return True, unique_pool
+    return False, torch.cat([unique_pool, feature], dim=0)
+
+
+def _free_compute_memory(device: str, *tensors: object) -> None:
+    """Drop batch tensors and release CUDA cache between batches."""
+    del tensors
+    if device.startswith("cuda") and torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    gc.collect()
+
+
+def _audit_diversity(
+    tile_paths: list[Path],
+    batch_size: int,
+    model: nn.Module,
+    preprocess: "transforms.Compose",
+    device: str,
+    hnsw_index: "_HNSWIndex | None",
+    unique_pool: "torch.Tensor | None",
+    threshold: float,
+    io_throttle: float,
+) -> tuple[int, list[Path]]:
+    """Stream every tile against the accepted pool (per-batch GPU passes,
+    per-tile streaming comparison).
+
+    Note:
+        Comparison streams per tile: each tile is matched against all
+        tiles accepted so far, including earlier tiles of its own batch.
+    """
+    processed = 0
+    redundant: list[Path] = []
+    for i in tqdm(range(0, len(tile_paths), batch_size), desc="Auditing diversity"):
+        batch = tile_paths[i : i + batch_size]
+        if not batch:
+            continue
+        tensors, valid = _decode_batch(batch, preprocess)
+        if not tensors:
+            continue
+        processed += len(valid)
+        feat, features = _extract_features(model, tensors, device)
+
+        # Stream: each tile is compared against everything accepted so
+        # far (including earlier tiles of this batch), so duplicates
+        # processed together still see each other.
+        for idx in range(features.size(0)):
+            is_dup, unique_pool = _match_tile(
+                hnsw_index, unique_pool, features[idx].unsqueeze(0), threshold
+            )
+            if is_dup:
+                redundant.append(valid[idx])
+
+        _free_compute_memory(device, tensors, feat, features)
+        if io_throttle > 0:
+            time.sleep(io_throttle)
+    return processed, redundant
+
+
+def _move_redundant(redundant: list[Path], redundant_dir: Path) -> None:
+    """Move duplicate tiles into ``redundant_dir``, renaming collisions."""
+    redundant_dir.mkdir(exist_ok=True)
+    logger.info("Moving %d redundant tiles to %s", len(redundant), redundant_dir)
+    rename_counters: dict[str, int] = {}
+    for p in tqdm(redundant, desc="Moving duplicates"):
+        try:
+            dest = redundant_dir / p.name
+            if dest.exists():
+                base = p.stem
+                if base not in rename_counters:
+                    rename_counters[base] = 0
+                rename_counters[base] += 1
+                dest = redundant_dir / f"{base}_{rename_counters[base]}.png"
+            shutil.move(str(p), str(dest))
+        except Exception as exc:
+            logger.warning("Could not move duplicate %s: %s", p, exc)
+
+
 def run_dedupe(
     input_dir: Path,
     threshold: float,
@@ -241,104 +399,17 @@ def run_dedupe(
             "and scaling beyond ~200k unique tiles."
         )
 
-    hnsw_index: _HNSWIndex | None = None
-    if seed_embeddings is not None and len(seed_embeddings):
-        seed_n = int(len(seed_embeddings))
-        logger.info("Seeding dedupe pool with %d prior-corpus embeddings", seed_n)
-        if use_hnsw:
-            hnsw_index = _HNSWIndex(
-                max_elements=seed_n + max(2 * len(tile_paths), 100_000)
-            )
-            for row in seed_embeddings:
-                hnsw_index.add(row[None].cpu().numpy().astype(np.float32))
-        else:
-            unique_pool = seed_embeddings.to(device=device, dtype=torch.float32)
-    else:
-        unique_pool = torch.empty((0, FEATURE_DIM), device=device)
-    redundant: list[Path] = []
+    hnsw_index, unique_pool = _seed_dedupe_pool(
+        seed_embeddings, use_hnsw, len(tile_paths), device
+    )
 
-    processed = 0
-    for i in tqdm(range(0, len(tile_paths), batch_size), desc="Auditing diversity"):
-        batch = tile_paths[i : i + batch_size]
-        if not batch:
-            continue
-
-        # Parallel decode + preprocessing on CPU (I/O bound); features are
-        # computed in FP16 on CUDA/XPU, then normalized in FP32.
-        def _tile_tensor(p: Path) -> torch.Tensor | None:
-            try:
-                with Image.open(p) as im:
-                    w, h = im.size
-                    if w > MAX_IMAGE_DIM or h > MAX_IMAGE_DIM:
-                        return None
-                    return preprocess(im.convert("RGB"))
-            except Exception as exc:
-                logger.warning("Skipping unreadable tile %s: %s", p, exc)
-                return None
-
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            decoded = list(pool.map(_tile_tensor, batch))
-        tensors = [t for t in decoded if t is not None]
-        valid = [p for p, t in zip(batch, decoded) if t is not None]
-
-        if not tensors:
-            continue
-
-        processed += len(valid)
-
-        feat = torch.stack(tensors).to(device)
-        if device.startswith(("cuda", "xpu")):
-            feat = feat.half()
-        with torch.no_grad():
-            features = model(feat).squeeze()
-            if features.dim() == 1:
-                features = features.unsqueeze(0)
-            features = features.float()
-            features = nn.functional.normalize(features, p=2, dim=1)
-
-            # Stream: each tile is compared against everything accepted so
-            # far (including earlier tiles of this batch), so duplicates
-            # processed together still see each other.
-            for idx in range(features.size(0)):
-                p = valid[idx]
-                f = features[idx].unsqueeze(0)
-                if hnsw_index is not None:
-                    f_cpu = f.detach().cpu().numpy().astype(np.float32)
-                    max_sim = float(hnsw_index.max_cosine_similarity(f_cpu)[0])
-                    if max_sim > threshold:
-                        redundant.append(p)
-                    else:
-                        hnsw_index.add(f_cpu)
-                else:
-                    max_sim = float(_brute_force_max_sims(f, unique_pool)[0])
-                    if max_sim > threshold:
-                        redundant.append(p)
-                    else:
-                        unique_pool = torch.cat([unique_pool, f], dim=0)
-
-        del tensors, feat, features
-        if device.startswith("cuda") and torch.cuda.is_available():
-            torch.cuda.empty_cache()
-        gc.collect()
-        if io_throttle > 0:
-            time.sleep(io_throttle)
+    processed, redundant = _audit_diversity(
+        tile_paths, batch_size, model, preprocess, device,
+        hnsw_index, unique_pool, threshold, io_throttle,
+    )
 
     if redundant:
-        redundant_dir.mkdir(exist_ok=True)
-        logger.info("Moving %d redundant tiles to %s", len(redundant), redundant_dir)
-        rename_counters: dict[str, int] = {}
-        for p in tqdm(redundant, desc="Moving duplicates"):
-            try:
-                dest = redundant_dir / p.name
-                if dest.exists():
-                    base = p.stem
-                    if base not in rename_counters:
-                        rename_counters[base] = 0
-                    rename_counters[base] += 1
-                    dest = redundant_dir / f"{base}_{rename_counters[base]}.png"
-                shutil.move(str(p), str(dest))
-            except Exception as exc:
-                logger.warning("Could not move duplicate %s: %s", p, exc)
+        _move_redundant(redundant, redundant_dir)
 
     skipped = len(tile_paths) - processed
     if skipped > 0:
