@@ -39,6 +39,285 @@ def _load_seed_pool(path: Path):
 JUNK_FLOOR = 0.30
 
 
+def _announce_device(accelerator: str) -> None:
+    """Detect and announce the compute device. The probe covers CUDA, AMD
+    ROCm (via torch.version.hip), Intel XPU (via torch.xpu), Apple MPS, and
+    DirectML on Windows."""
+    if accelerator == "CPU":
+        logger.info("Compute device: CPU (no GPU accelerator detected).")
+        return
+    name = None
+    if accelerator.startswith(("ROCm", "CUDA")):
+        try:
+            name = torch.cuda.get_device_name(0)
+        except Exception:
+            name = "AMD GPU" if accelerator.startswith("ROCm") else "NVIDIA GPU"
+    if name:
+        logger.info("Compute device: %s — %s", accelerator, name)
+    else:
+        logger.info("Compute device: %s", accelerator)
+
+
+def _adjust_for_cpu(accelerator: str, batch_size: int) -> int:
+    """CPU-only warning and safety adjustments."""
+    if accelerator != "CPU":
+        return batch_size
+    logger.warning(
+        "No GPU detected. Processing will be slow. "
+        "Consider using a GPU or reducing --batch to 2-4."
+    )
+    torch.set_num_threads(1)
+    if batch_size <= 0:
+        return 2
+    return min(batch_size, 4)
+
+
+def _validate_run(
+    input_dir: Path, workspace: Path, resume: bool, dry_run: bool
+) -> None:
+    """Validate the input directory, resume state, and disk headroom."""
+    if not input_dir.is_dir():
+        raise FileNotFoundError(f"Input directory not found: {input_dir}")
+
+    # Resume: auto-detect existing workspace state DB
+    if resume:
+        state_db = workspace / ".lucid" / "lucid_state.db"
+        if not state_db.exists():
+            raise RuntimeError(
+                f"Resume requested but no state database found at {state_db}. "
+                f"Pass --workspace <path> to the previous workspace directory."
+            )
+
+    # Disk space check — derive need from the real input bytes
+    if not dry_run:
+        valid_exts = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"}
+        input_bytes = sum(
+            p.stat().st_size for p in input_dir.rglob("*") if p.suffix.lower() in valid_exts
+        )
+        estimated_gb = estimate_disk_need_gb(input_bytes)
+        check_path = workspace.parent
+        free_gb = get_disk_free_gb(check_path)
+        if free_gb < estimated_gb:
+            raise RuntimeError(
+                f"Estimated need ~{estimated_gb:.1f} GB but only {free_gb:.1f} GB free on {check_path}. "
+                f"Free space or use --workspace on a larger drive."
+            )
+
+
+def _cleanup_ingest_scratch(workspace: Path) -> None:
+    """Tier 1.1: discard the per-image stage/ dir. The streaming
+    ingest (v3.0) writes tiles to a per-image subfolder of
+    stage/ that is normally removed as soon as that image is
+    scored. We clean up any leftover subfolders here (e.g. on
+    a crash mid-image, or on a workspace that was started by
+    an older non-streaming version)."""
+    stage_dir = workspace / "stage"
+    if stage_dir.exists():
+        n_freed = sum(
+            1 for _ in stage_dir.rglob(PNG_GLOB)
+        )
+        shutil.rmtree(stage_dir, ignore_errors=True)
+        if n_freed:
+            logger.info(
+                "Cleaned up stage/ (%d intermediate tiles removed).",
+                n_freed,
+            )
+    # Backward compat: legacy raw_tiles/ from old workspaces
+    legacy_raw = workspace / "raw_tiles"
+    if legacy_raw.exists():
+        n_freed = sum(
+            1 for _ in legacy_raw.rglob(PNG_GLOB)
+        )
+        shutil.rmtree(legacy_raw, ignore_errors=True)
+        if n_freed:
+            logger.info(
+                "Cleaned up legacy raw_tiles/ (%d tiles).",
+                n_freed,
+            )
+
+
+def _run_ingest_stage(
+    stats: dict[str, int],
+    workspace: Path,
+    input_dir: Path,
+    tile_size: int,
+    threshold: float,
+    clipiqa_threshold: float,
+    dedupe_threshold: float,
+    batch_size: int,
+    workers: int,
+    multiscale: bool,
+    io_throttle_sec: float,
+    strict: bool,
+    resume: bool,
+    dry_run: bool,
+    calibrate: bool,
+    trim_bottom: int,
+    iqa_gates: list[tuple[str, float]] | None,
+    simple_names: bool,
+    seed_pool: Path | None,
+    model_path: Path,
+) -> None:
+    """Ingest stage: signal filter + ICNet/IQA scoring into scored/."""
+    # Filtering gates for this run; recorded per run so a later
+    # --resume cannot silently mix two gate configurations.
+    gate_config = {
+        "tile_size": tile_size,
+        "threshold": threshold,
+        "clipiqa_threshold": clipiqa_threshold,
+        "iqa_gates": iqa_gates,
+        "simple_names": simple_names,
+        "seed_pool": str(seed_pool) if seed_pool else None,
+        "dedupe_threshold": dedupe_threshold,
+        "trim_bottom": trim_bottom,
+        "multiscale": multiscale,
+        "calibrate": calibrate,
+    }
+    state = PipelineState(workspace)
+    state.connect()
+    try:
+        if resume:
+            state.check_run_config(gate_config)
+        state.record_run_config(gate_config)
+        sources, scored, passed = filtering.run_ingest(
+            state=state,
+            workspace=workspace,
+            input_dir=input_dir,
+            tile_size=tile_size,
+            threshold=threshold,
+            clipiqa_threshold=clipiqa_threshold,
+            iqa_gates=iqa_gates,
+            model_path=model_path,
+            workers=workers,
+            batch_size=batch_size,
+            multiscale=multiscale,
+            resume=resume,
+            dry_run=dry_run,
+            strict=strict,
+            calibrate=calibrate,
+            io_throttle_sec=io_throttle_sec,
+        )
+        stats["sources_processed"] = sources
+        stats["tiles_scored"] = scored
+        stats["tiles_passed"] = passed
+    finally:
+        state.close()
+
+    if not dry_run:
+        _cleanup_ingest_scratch(workspace)
+
+
+def _run_dedupe_stage(
+    stats: dict[str, int],
+    workspace: Path,
+    dry_run: bool,
+    dedupe_threshold: float,
+    batch_size: int,
+    io_throttle_sec: float,
+    trim_bottom: int,
+    seed_pool: Path | None,
+) -> None:
+    """Dedupe stage: embedding-similarity audit over scored/."""
+    tile_input = workspace / "scored"
+    if not tile_input.exists():
+        # Backward compat: older workspaces may have tiles in raw_tiles
+        tile_input = workspace / "raw_tiles"
+    if tile_input.exists():
+        seed_emb = _load_seed_pool(seed_pool) if seed_pool else None
+        kept, removed = dedupe.run_dedupe(
+            input_dir=tile_input,
+            threshold=dedupe_threshold,
+            batch_size=batch_size,
+            io_throttle=io_throttle_sec,
+            scores_csv=workspace / "scores" / "ingest_scores.csv",
+            trim_bottom=trim_bottom,
+            seed_embeddings=seed_emb,
+        )
+        stats["tiles_kept"] = kept
+        logger.info("Dedupe: kept %d, removed %d", kept, removed)
+
+    # Tier 1.1: discard scored/redundant/ — these are the dedupe
+    # rejects, no longer needed once the unique set has been kept.
+    if not dry_run:
+        redundant_dir = workspace / "scored" / "redundant"
+        if redundant_dir.exists():
+            n_freed = sum(1 for _ in redundant_dir.glob(PNG_GLOB))
+            shutil.rmtree(redundant_dir)
+            if n_freed:
+                logger.info(
+                    "Cleaned up scored/redundant/ (%d duplicates removed).",
+                    n_freed,
+                )
+
+
+def _run_finalize_stage(
+    stats: dict[str, int],
+    workspace: Path,
+    output_dir: Path,
+    dry_run: bool,
+    input_name: str,
+    simple_names: bool,
+) -> None:
+    """Finalize stage: sequential naming + lineage CSV into output_dir."""
+    tile_input = workspace / "scored"
+    if not tile_input.exists():
+        tile_input = workspace / "raw_tiles"
+    if tile_input.exists():
+        finalized = finalize.run_finalize(
+            input_dir=tile_input,
+            output_dir=output_dir,
+            move=True,
+            dry_run=dry_run,
+            dataset_tag=input_name,
+            simple_names=simple_names,
+        )
+        stats["tiles_kept"] = finalized
+
+
+def _write_run_manifest(
+    output_dir: Path,
+    input_dir: Path,
+    tile_size: int,
+    threshold: float,
+    clipiqa_threshold: float,
+    dedupe_threshold: float,
+    trim_bottom: int,
+    multiscale: bool,
+    calibrate: bool,
+    strict: bool,
+    stage: str,
+    iqa_gates: list[tuple[str, float]] | None,
+    simple_names: bool,
+    seed_pool: Path | None,
+    stats: dict[str, int],
+) -> None:
+    """Provenance manifest: the full gate configuration + counts next to
+    master_lineage.csv, so a dataset can always be traced to its run."""
+    import lucid
+
+    manifest = {
+        "lucid_version": lucid.__version__,
+        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "input_dir": str(input_dir),
+        "tile_size": tile_size,
+        "threshold": threshold,
+        "clipiqa_threshold": clipiqa_threshold,
+        "iqa_gates": iqa_gates,
+        "simple_names": simple_names,
+        "seed_pool": str(seed_pool) if seed_pool else None,
+        "dedupe_threshold": dedupe_threshold,
+        "trim_bottom": trim_bottom,
+        "multiscale": multiscale,
+        "calibrate": calibrate,
+        "strict": strict,
+        "stage": stage,
+        "stats": stats,
+    }
+    manifest_path = output_dir / "run_config.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True))
+    logger.info("Wrote run manifest to %s", manifest_path)
+
+
 def run_pipeline(
     input_dir: Path,
     output_dir: Path,
@@ -107,68 +386,14 @@ def run_pipeline(
     if workspace is None:
         workspace = output_dir / f"lucid_workspace_{input_dir.name}"
 
-    # Detect and announce compute device. The probe covers CUDA, AMD ROCm
-    # (via torch.version.hip), Intel XPU (via torch.xpu), Apple MPS, and
-    # DirectML on Windows.
     accelerator = detect_accelerator()
-    if accelerator == "CPU":
-        logger.info("Compute device: CPU (no GPU accelerator detected).")
-    elif accelerator.startswith("ROCm"):
-        try:
-            name = torch.cuda.get_device_name(0)
-        except Exception:
-            name = "AMD GPU"
-        logger.info("Compute device: %s — %s", accelerator, name)
-    elif accelerator.startswith("CUDA"):
-        try:
-            name = torch.cuda.get_device_name(0)
-        except Exception:
-            name = "NVIDIA GPU"
-        logger.info("Compute device: %s — %s", accelerator, name)
-    else:
-        logger.info("Compute device: %s", accelerator)
-
-    # CPU-only warning and safety adjustments
-    if accelerator == "CPU":
-        logger.warning(
-            "No GPU detected. Processing will be slow. "
-            "Consider using a GPU or reducing --batch to 2-4."
-        )
-        torch.set_num_threads(1)
-        if batch_size <= 0:
-            batch_size = 2
-        else:
-            batch_size = min(batch_size, 4)
+    _announce_device(accelerator)
+    batch_size = _adjust_for_cpu(accelerator, batch_size)
 
     if model_path is None:
         model_path = ensure_model_downloaded()
 
-    if not input_dir.is_dir():
-        raise FileNotFoundError(f"Input directory not found: {input_dir}")
-
-    # Resume: auto-detect existing workspace state DB
-    if resume:
-        state_db = workspace / ".lucid" / "lucid_state.db"
-        if not state_db.exists():
-            raise RuntimeError(
-                f"Resume requested but no state database found at {state_db}. "
-                f"Pass --workspace <path> to the previous workspace directory."
-            )
-
-    # Disk space check — derive need from the real input bytes
-    if not dry_run:
-        valid_exts = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"}
-        input_bytes = sum(
-            p.stat().st_size for p in input_dir.rglob("*") if p.suffix.lower() in valid_exts
-        )
-        estimated_gb = estimate_disk_need_gb(input_bytes)
-        check_path = workspace.parent
-        free_gb = get_disk_free_gb(check_path)
-        if free_gb < estimated_gb:
-            raise RuntimeError(
-                f"Estimated need ~{estimated_gb:.1f} GB but only {free_gb:.1f} GB free on {check_path}. "
-                f"Free space or use --workspace on a larger drive."
-            )
+    _validate_run(input_dir, workspace, resume, dry_run)
 
     # Resolve batch size (if not already clamped above)
     if batch_size <= 0:
@@ -198,129 +423,24 @@ def run_pipeline(
 
     for stg in stages:
         logger.info("=== Starting stage: %s ===", stg.upper())
-
         if stg == "ingest":
-            # Filtering gates for this run; recorded per run so a later
-            # --resume cannot silently mix two gate configurations.
-            gate_config = {
-                "tile_size": tile_size,
-                "threshold": threshold,
-                "clipiqa_threshold": clipiqa_threshold,
-                "iqa_gates": iqa_gates,
-                "simple_names": simple_names,
-                "seed_pool": str(seed_pool) if seed_pool else None,
-                "dedupe_threshold": dedupe_threshold,
-                "trim_bottom": trim_bottom,
-                "multiscale": multiscale,
-                "calibrate": calibrate,
-            }
-            state = PipelineState(workspace)
-            state.connect()
-            try:
-                if resume:
-                    state.check_run_config(gate_config)
-                state.record_run_config(gate_config)
-                sources, scored, passed = filtering.run_ingest(
-                    state=state,
-                    workspace=workspace,
-                    input_dir=input_dir,
-                    tile_size=tile_size,
-                    threshold=threshold,
-                    clipiqa_threshold=clipiqa_threshold,
-                    iqa_gates=iqa_gates,
-                    model_path=model_path,
-                    workers=workers,
-                    batch_size=batch_size,
-                    multiscale=multiscale,
-                    resume=resume,
-                    dry_run=dry_run,
-                    strict=strict,
-                    calibrate=calibrate,
-                    io_throttle_sec=io_throttle_sec,
-                )
-                stats["sources_processed"] = sources
-                stats["tiles_scored"] = scored
-                stats["tiles_passed"] = passed
-            finally:
-                state.close()
-
-            # Tier 1.1: discard the per-image stage/ dir. The streaming
-            # ingest (v3.0) writes tiles to a per-image subfolder of
-            # stage/ that is normally removed as soon as that image is
-            # scored. We clean up any leftover subfolders here (e.g. on
-            # a crash mid-image, or on a workspace that was started by
-            # an older non-streaming version).
-            if not dry_run:
-                stage_dir = workspace / "stage"
-                if stage_dir.exists():
-                    n_freed = sum(
-                        1 for _ in stage_dir.rglob(PNG_GLOB)
-                    )
-                    shutil.rmtree(stage_dir, ignore_errors=True)
-                    if n_freed:
-                        logger.info(
-                            "Cleaned up stage/ (%d intermediate tiles removed).",
-                            n_freed,
-                        )
-                # Backward compat: legacy raw_tiles/ from old workspaces
-                legacy_raw = workspace / "raw_tiles"
-                if legacy_raw.exists():
-                    n_freed = sum(
-                        1 for _ in legacy_raw.rglob(PNG_GLOB)
-                    )
-                    shutil.rmtree(legacy_raw, ignore_errors=True)
-                    if n_freed:
-                        logger.info(
-                            "Cleaned up legacy raw_tiles/ (%d tiles).",
-                            n_freed,
-                        )
-
+            _run_ingest_stage(
+                stats, workspace, input_dir, tile_size, threshold,
+                clipiqa_threshold, dedupe_threshold, batch_size, workers,
+                multiscale, io_throttle_sec, strict, resume, dry_run,
+                calibrate, trim_bottom, iqa_gates, simple_names,
+                seed_pool, model_path,
+            )
         elif stg == "dedupe":
-            tile_input = workspace / "scored"
-            if not tile_input.exists():
-                # Backward compat: older workspaces may have tiles in raw_tiles
-                tile_input = workspace / "raw_tiles"
-            if tile_input.exists():
-                seed_emb = _load_seed_pool(seed_pool) if seed_pool else None
-                kept, removed = dedupe.run_dedupe(
-                    input_dir=tile_input,
-                    threshold=dedupe_threshold,
-                    batch_size=batch_size,
-                    io_throttle=io_throttle_sec,
-                    scores_csv=workspace / "scores" / "ingest_scores.csv",
-                    trim_bottom=trim_bottom,
-                    seed_embeddings=seed_emb,
-                )
-                stats["tiles_kept"] = kept
-                logger.info("Dedupe: kept %d, removed %d", kept, removed)
-
-            # Tier 1.1: discard scored/redundant/ — these are the dedupe
-            # rejects, no longer needed once the unique set has been kept.
-            if not dry_run:
-                redundant_dir = workspace / "scored" / "redundant"
-                if redundant_dir.exists():
-                    n_freed = sum(1 for _ in redundant_dir.glob(PNG_GLOB))
-                    shutil.rmtree(redundant_dir)
-                    if n_freed:
-                        logger.info(
-                            "Cleaned up scored/redundant/ (%d duplicates removed).",
-                            n_freed,
-                        )
-
+            _run_dedupe_stage(
+                stats, workspace, dry_run, dedupe_threshold, batch_size,
+                io_throttle_sec, trim_bottom, seed_pool,
+            )
         elif stg == "finalize":
-            tile_input = workspace / "scored"
-            if not tile_input.exists():
-                tile_input = workspace / "raw_tiles"
-            if tile_input.exists():
-                finalized = finalize.run_finalize(
-                    input_dir=tile_input,
-                    output_dir=output_dir,
-                    move=True,
-                    dry_run=dry_run,
-                    dataset_tag=input_dir.name,
-                    simple_names=simple_names,
-                )
-                stats["tiles_kept"] = finalized
+            _run_finalize_stage(
+                stats, workspace, output_dir, dry_run, input_dir.name,
+                simple_names,
+            )
 
     # Cleanup workspace if requested and not dry-run
     if cleanup and not dry_run and workspace and workspace.exists():
@@ -333,31 +453,12 @@ def run_pipeline(
     logger.info("Tiles passed ICNet scoring: %d", stats["tiles_passed"])
     logger.info("Unique tiles finalized: %d", stats["tiles_kept"])
 
-    # Provenance manifest: the full gate configuration + counts next to
-    # master_lineage.csv, so a dataset can always be traced to its run.
     if not dry_run:
-        import lucid
-
-        manifest = {
-            "lucid_version": lucid.__version__,
-            "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "input_dir": str(input_dir),
-            "tile_size": tile_size,
-            "threshold": threshold,
-            "clipiqa_threshold": clipiqa_threshold,
-            "iqa_gates": iqa_gates,
-            "simple_names": simple_names,
-            "seed_pool": str(seed_pool) if seed_pool else None,
-            "dedupe_threshold": dedupe_threshold,
-            "trim_bottom": trim_bottom,
-            "multiscale": multiscale,
-            "calibrate": calibrate,
-            "strict": strict,
-            "stage": stage,
-            "stats": stats,
-        }
-        manifest_path = output_dir / "run_config.json"
-        manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True))
-        logger.info("Wrote run manifest to %s", manifest_path)
+        _write_run_manifest(
+            output_dir, input_dir, tile_size, threshold,
+            clipiqa_threshold, dedupe_threshold, trim_bottom, multiscale,
+            calibrate, strict, stage, iqa_gates, simple_names, seed_pool,
+            stats,
+        )
 
     return stats
