@@ -265,3 +265,22 @@ def test_hnsw_index_grow_preserves_vectors():
     # Query with the first vector - should still find it with high similarity
     sims = idx.max_cosine_similarity(query_vec)
     assert sims[0] > 0.99, f"Expected high similarity after grow, got {sims[0]}"
+
+
+def test_run_dedupe_trim_bottom_without_scores_csv_skips_trim(tmp_path):
+    """``scores_csv=None`` with ``trim_bottom`` must skip the trim gracefully,
+    not crash on ``open(None)`` (mypy-found latent bug, 2026-12-02)."""
+    import cv2
+
+    for i in range(3):
+        cv2.imwrite(str(tmp_path / f"t{i}.png"), _sine_tile(0.5))
+
+    kept, removed = dedupe.run_dedupe(
+        input_dir=tmp_path,
+        threshold=0.9999,
+        batch_size=32,
+        device_preference="cpu",
+        scores_csv=None,
+        trim_bottom=20,
+    )
+    assert kept + removed == 3

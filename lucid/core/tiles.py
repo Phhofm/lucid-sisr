@@ -33,7 +33,7 @@ def _resample(arr: np.ndarray, new_w: int, new_h: int) -> np.ndarray:
     path in ``validation.py`` (and the MATLAB/benchmark convention).
     A single kernel across the pipeline; no second overshoot profile."""
     im = Image.fromarray(arr)
-    return np.array(im.resize((new_w, new_h), Image.BICUBIC), dtype=np.uint8)
+    return np.array(im.resize((new_w, new_h), Image.Resampling.BICUBIC), dtype=np.uint8)
 
 def extract_tiles_to_staging(
     img_path: Path,

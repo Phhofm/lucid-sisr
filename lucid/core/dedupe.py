@@ -146,7 +146,7 @@ def _brute_force_max_sims(
 
 
 def _trim_bottom(
-    tile_paths: list[Path], scores_csv: Path, pct: int, dest_dir: Path
+    tile_paths: list[Path], scores_csv: Path | None, pct: int, dest_dir: Path
 ) -> tuple[list[Path], int]:
     """Move the lowest-complexity ``pct``% of tiles to ``dest_dir``.
 
@@ -157,7 +157,7 @@ def _trim_bottom(
     Returns:
         (remaining_tile_paths, moved_count).
     """
-    if pct <= 0:
+    if pct <= 0 or scores_csv is None:
         return tile_paths, 0
     try:
         with open(scores_csv, newline="") as f:
@@ -249,28 +249,6 @@ def run_dedupe(
             hnsw_index = _HNSWIndex(
                 max_elements=seed_n + max(2 * len(tile_paths), 100_000)
             )
-            for row in seed_embeddings:
-                hnsw_index.add(row[None].cpu().numpy().astype(np.float32))
-        else:
-            unique_pool = seed_embeddings.to(device=device, dtype=torch.float32)
-    else:
-        unique_pool = torch.empty((0, FEATURE_DIM), device=device)
-    redundant: list[Path] = []
-
-    use_hnsw = _HNSW_AVAILABLE
-    if not use_hnsw:
-        logger.info(
-            "hnswlib not installed; using brute-force cosine matmul. "
-            "Install with `pip install lucid-sisr[ann]` for ~50x faster dedupe "
-            "and scaling beyond ~200k unique tiles."
-        )
-
-    hnsw_index: _HNSWIndex | None = None
-    if seed_embeddings is not None and len(seed_embeddings):
-        seed_n = int(len(seed_embeddings))
-        logger.info("Seeding dedupe pool with %d prior-corpus embeddings", seed_n)
-        if use_hnsw:
-            hnsw_index = _HNSWIndex(max_elements=seed_n + max(2 * len(tile_paths), 100_000))
             for row in seed_embeddings:
                 hnsw_index.add(row[None].cpu().numpy().astype(np.float32))
         else:

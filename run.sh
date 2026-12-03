@@ -100,7 +100,7 @@ if [ ! -d "$VENV_DIR" ] || ! $PYTHON_CMD -c "import tkinter" &>/dev/null; then
         # macOS Homebrew Python ships tkinter by default; verify via brew prefix
         if command -v brew &>/dev/null; then
             brew_prefix=$(brew --prefix python3 2>/dev/null || true)
-            if [ -n "$brew_prefix" ] && [ ! -f "$brew_prefix/lib/python3."*/"tkinter"*.so 2>/dev/null ]; then
+            if [ -n "$brew_prefix" ] && ! ls "$brew_prefix"/lib/python3.*/"tkinter"*.so >/dev/null 2>&1; then
                 echo "Warning: tkinter may not be available. Install via: brew install python-tk"
             fi
         fi

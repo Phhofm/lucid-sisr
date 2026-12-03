@@ -85,8 +85,8 @@ def load_rgb_array(path: Path) -> np.ndarray | None:
     """Load an image as an RGB numpy array, or None on failure."""
     try:
         # Prefer PIL because it handles more formats and corrupted files safely.
-        with Image.open(path) as im:
-            im = im.convert("RGB")
+        with Image.open(path) as opened:
+            im = opened.convert("RGB")
             return np.array(im)
     except Exception:
         # Fallback to OpenCV
@@ -99,8 +99,8 @@ def load_rgb_array(path: Path) -> np.ndarray | None:
 def load_grayscale(path: Path) -> np.ndarray | None:
     """Load an image as an 8-bit grayscale numpy array, or None on failure."""
     try:
-        with Image.open(path) as im:
-            im = im.convert("L")
+        with Image.open(path) as opened:
+            im = opened.convert("L")
             return np.array(im)
     except Exception:
         arr = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)

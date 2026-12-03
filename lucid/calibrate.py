@@ -48,7 +48,7 @@ def main() -> int:
             argv = [*argv, "--output", str(default_out)]
 
     sys.path.insert(0, str(scripts_dir))
-    from calibrate_icnet import main as _main
+    from calibrate_icnet import main as _main  # type: ignore[import-not-found]  # sibling script, not a package module
 
     # Push our resolved argv into the script's argparse
     old_argv = sys.argv

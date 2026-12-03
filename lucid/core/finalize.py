@@ -68,7 +68,7 @@ def run_finalize(
 
     fallback_tag = _resolve_dataset_tag(dataset_tag, input_dir)
 
-    records: list[dict[str, object]] = []
+    records: list[dict[str, str]] = []
     kept = 0
 
     for p in tqdm(all_pngs, desc="Finalizing"):
@@ -96,7 +96,7 @@ def run_finalize(
 
         records.append(
             {
-                "id": start_index,
+                "id": str(start_index),
                 "final_name": new_name,
                 "source_dataset": tag,
                 "original_name": p.name,

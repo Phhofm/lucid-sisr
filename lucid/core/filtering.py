@@ -168,13 +168,13 @@ def run_ingest(
         for i in range(0, len(flat_sources), max(1, effective_batch_size)):
             chunk = flat_sources[i : i + effective_batch_size]
             items = []
-            for p in chunk:
-                img = load_image_as_rgb(p)
-                if img is None:
-                    state.mark_source_status(p, "failed", "unreadable")
+            for src in chunk:
+                rgb = load_image_as_rgb(src)
+                if rgb is None:
+                    state.mark_source_status(src, "failed", "unreadable")
                     sources_processed += 1
                     continue
-                items.append((p, img[:tile_size, :tile_size]))
+                items.append((src, rgb[:tile_size, :tile_size]))
             if not items:
                 continue
             assert model_ctx is not None
@@ -284,8 +284,11 @@ def run_ingest(
                     all_paths.extend(batch_records["paths"])
                     tiles_passed_total += tiles_scored_this
                     for name, ok in zip(batch_records["names"], batch_records["passed"]):
-                        tag = re.search(r"_s(\d{3})_t", name).group(1)
-                        scale_stats.setdefault(f"s{tag}", [0, 0, 0])[2] += int(ok)
+                        m = re.search(r"_s(\d{3})_t", name)
+                        if m is None:
+                            logger.warning("Tile name %r lacks scale tag; skipped in per-scale stats", name)
+                            continue
+                        scale_stats.setdefault(f"s{m.group(1)}", [0, 0, 0])[2] += int(ok)
 
                 # Cleanup: drop this image's staging subfolder so peak disk
                 # is bounded to one image's tiles.

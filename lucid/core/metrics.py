@@ -115,7 +115,7 @@ def laplacian_variance(gray: np.ndarray) -> float:
     Returns:
         Variance of Laplacian (higher = sharper).
     """
-    return cv2.Laplacian(gray, cv2.CV_64F).var()
+    return float(cv2.Laplacian(gray, cv2.CV_64F).var())
 
 
 def blockiness(gray: np.ndarray) -> float:
@@ -192,4 +192,4 @@ def gradient_energy(gray: np.ndarray) -> float:
     """
     gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3) / 8.0
     gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3) / 8.0
-    return float(np.mean(cv2.sqrt(gx**2 + gy**2)))
+    return float(np.mean(np.sqrt(gx**2 + gy**2)))

@@ -57,7 +57,7 @@ def _sample_crops(img: np.ndarray, tile_size: int, rng: np.random.Generator) -> 
 
 def _complexity_report(
     crops: list[np.ndarray], tile_size: int, model_path: Path
-) -> dict[str, float]:
+) -> dict[int, float]:
     """Calibrated ICNet complexity distribution over the sampled crops."""
     import torch
 
