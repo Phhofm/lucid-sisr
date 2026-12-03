@@ -30,6 +30,7 @@ Unlike blur or noise (which don't hurt SISR because the LR is just a bicubic dow
 **Threshold:** ≥ 0.3 (enabled by default in `python -m lucid`)
 
 **Why:** CLIP-IQA is the best metric for detecting ringing/haloring artifacts:
+
 - **173.7% separation** between ringing and clean images (3.7× better than next best)
 - Not trained on human MOS (avoids bias where humans rate sharpened images as "high quality")
 - **Fast with GPU batching** (~307 t/s on RTX 3060 with batch_size=64, ~14× faster than sequential)
@@ -38,6 +39,7 @@ Unlike blur or noise (which don't hurt SISR because the LR is just a bicubic dow
 **Effect:** ~73% of tiles kept (preserves diversity while removing clear artifacts)
 
 **Usage:**
+
 ```bash
 # Enabled by default (threshold 0.3)
 python -m lucid --input /path/to/images --output /path/to/output
@@ -54,7 +56,7 @@ python -m lucid --input /path/to/images --output /path/to/output --no-clipiqa
 We tested 30+ IQA metrics from pyiqa. Results:
 
 | Metric | Separation | Speed | Verdict |
-|--------|-----------|-------|---------|
+| -------- | ----------- | ------- | --------- |
 | **clipiqa** | **173.7%** | FAST | **Best choice** |
 | clipiqa+ | 89.0% | FAST | Good alternative |
 | qualiclip | 86.0% | FAST | Good alternative |
@@ -67,6 +69,7 @@ Key insight: **CLIP-based metrics dominate** because they're not biased by human
 ## Threshold Selection
 
 clipiqa ≥ 0.3 was chosen based on:
+
 - Worst observed ringing artifact scored 0.262
 - Clean reference scored 0.349
 - Threshold sits between these values
@@ -77,7 +80,7 @@ clipiqa ≥ 0.3 was chosen based on:
 After filtering, we train with three stages:
 
 | Stage | Dataset | Tiles | Resolution | Purpose |
-|-------|---------|-------|------------|---------|
+| ------- | --------- | ------- | ------------ | --------- |
 | 1. Pretrain | LUCID CC0 v2 | 1.17M | 256×256 | Learn general image statistics |
 | 2. Finetune | LUCID CC0 v2 HC | 193K | 256×256 | Focus on complex content |
 | 3. Finetune-finetune | LUCID CC0 v2 HC 512 | 18K | 512×512 | Learn high-res details |
@@ -110,11 +113,12 @@ python score_and_filter.py /path/to/dataset 0.3 64
 The script uses GPU batching + parallel I/O for high throughput. Benchmark on RTX 3060 (12GB VRAM):
 
 | Method | Throughput | Time for 1M tiles |
-|--------|-----------|-------------------|
+| -------- | ----------- | ------------------- |
 | Sequential (per-image) | ~22 t/s | ~12.6 hours |
 | **GPU batched (this script)** | **~307 t/s** | **~54 minutes** |
 
 Output files written to `dataset_dir/`:
+
 - `clipiqa_scores.csv` — all tile scores (rel_path, clipiqa_score)
 - `clipiqa_removed.csv` — removed tiles below threshold
 

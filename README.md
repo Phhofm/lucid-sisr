@@ -6,7 +6,7 @@
 
 **By [Philip Hofmann](https://github.com/Phhofm)** — one command turns raw images into clean, deduplicated SISR ground-truth tiles.
 
-```
+```text
 raw images ──► signal gates ──► ICNet ──► perceptual cascade ──► dedupe ──► clean tiles
               (6 metrics, CPU)  (junk      topiq → clipiqa+ →   (ResNet18,
                                  floor)    niqe → qrealign       0.96 cosine)
@@ -56,7 +56,7 @@ That's the whole pipeline. It:
 
 Output:
 
-```
+```text
 /path/to/dataset/
 ├── tiles/               # ready-to-train GT tiles (00001.png …)
 ├── master_lineage.csv   # tile → source image provenance
@@ -95,7 +95,7 @@ lucid-gui
 Calibrated against curated GT ([PSISRD val125](https://huggingface.co/datasets/Phips/PSISRD_val125)): a run keeps **what clean GT never violates** — reject junk, not content.
 
 | Gate | Default | Rejects |
-|---|---|---|
+| --- | --- | --- |
 | Entropy | ≥ 5.2 bits | flat/sky tiles |
 | Laplacian variance | 80–10,000 | blur, oversharpening |
 | Gradient energy | ≥ 0.70 | textureless tiles |
@@ -115,7 +115,7 @@ Disable with `--no-iqa`.
 Complexity **shaping** (how much of the low-complexity tail to expose) is explicit, not a hidden default:
 
 | Goal | Knob |
-|---|---|
+| --- | --- |
 | Compact nets learn per-step | `--trim-bottom 50` (keep top ~half by complexity) |
 | Balanced | `--trim-bottom 20` |
 | Maximum coverage / pre-curated GT | `--trim-bottom 0 --threshold 0` |
@@ -157,7 +157,7 @@ Tile sizes 128/256/512/1024 ship with a per-size validation curve (R² ≥ 0.94)
 ## 7. Full CLI reference
 
 | Flag | Default | Description |
-|---|---|---|
+| --- | --- | --- |
 | `--input PATH` | *(required)* | Source images (scanned recursively) |
 | `--output PATH` | `./lucid_output` | Final tiles destination |
 | `--workspace PATH` | *(auto inside output)* | Scratch workspace (put on fast drive) |
@@ -202,7 +202,7 @@ LUCID = that insight as one fast command: technical cleanliness (artifact gates)
 ## 9. Troubleshooting
 
 | Problem | Fix |
-|---|---|
+| --- | --- |
 | CUDA out of memory | `--batch 4` or `--tile-size 256`, cap with `--max-vram-gb` |
 | Dedupe OOM / slow at scale | `pip install lucid-sisr[ann]` (HNSW) |
 | No GPU for my AMD/Intel card | ROCm torch wheel (AMD), `pip install lucid-sisr[xpu]` (Intel ARC), `pip install lucid-sisr[directml]` (Windows iGPU) |
@@ -221,7 +221,7 @@ LUCID = that insight as one fast command: technical cleanliness (artifact gates)
 ## 10. Built with LUCID
 
 | Dataset | What | Size |
-|---|---|---|
+| --- | --- | --- |
 | [lucid-pd12m-512](https://huggingface.co/datasets/Phips/lucid-pd12m-512) | training GT + x2/x4 LR + score sheet | 172,588 tiles |
 | [lucid-pd12m-512-v2](https://huggingface.co/datasets/Phips/lucid-pd12m-512-v2) | second source-disjoint training set (+UHD-IQA domain) | ~173k tiles |
 | [lucid-val-512](https://huggingface.co/datasets/Phips/lucid-val-512) | 136 whole-scene validation tiles, source-disjoint | 136 |

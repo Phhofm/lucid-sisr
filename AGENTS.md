@@ -13,7 +13,7 @@ python -m lucid --input /path/to/raw_images --output /path/to/filtered_tiles
 
 ### Pipeline Flow
 
-```
+```text
 Input images
     │
     ▼
@@ -60,7 +60,7 @@ Input images
 
 When run with `--output /workspace` and `--input /raw/{photos}`:
 
-```
+```text
 /workspace/
 ├── tiles/                          # Final filtered tiles
 ├── master_lineage.csv              # Tile -> source mapping
@@ -93,7 +93,7 @@ scratch directory on a fast drive independently of the final output destination.
 
 ### CLI Arguments
 
-```
+```text
 --input PATH          Required: Input folder with images
 --output PATH         Required: Output folder for final tiles
 --workspace PATH      Optional: Scratch workspace (default: lucid_workspace_<input> inside output)

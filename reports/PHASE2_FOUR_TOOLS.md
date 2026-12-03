@@ -16,7 +16,7 @@ curl -sSfL "https://github.com/gitleaks/gitleaks/releases/latest/download/gitlea
 ## Results on LUCID
 
 | Tool | Findings | Verdict | Notes |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | **`pip-audit`** | 0 | ✅ clean | No known CVEs in `numpy/opencv-python/pillow/platformdirs/psutil/torch/torchvision/tqdm/xxhash` |
 | **`gitleaks`** | 0 | ✅ clean | No committed secrets across 9 commits |
 | **`vulture`** | 28 raw, ~15 real, ~13 FP | ⚠ needs config | Huge FP rate on Python protocol methods (`__getattr__`, `forward`, `__call__`). Needs a whitelist. |
@@ -57,7 +57,7 @@ The value is mostly **preventive**: when this repo grows or when the user starts
 ## Configuration files added
 
 | File | Purpose |
-|---|---|
+| --- | --- |
 | `pyproject.toml` | Added `[tool.deptry.package_module_name_map]` and `[tool.deptry.known_first_party]`. Added `plot = ["matplotlib>=3.7"]` extra. |
 | `.vulture-whitelist.py` | Re-imports Python protocol methods, PyTorch `forward`s, and cross-file test references. |
 | `reports/{vulture,pip-audit,deptry,gitleaks}-baseline.txt` | Raw output. |

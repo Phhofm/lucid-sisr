@@ -15,7 +15,7 @@ LUCID pipeline in this repo.
   - `Phips/lucid-pd12m-512-v2` — v2: 171,176 PD12M tiles (source-disjoint, deduped
     against v1) + ~1,888 UHD-IQA training tiles + x2/x4 + scores.csv (domain column)
   - `Phips/lucid-val-512` — 136 whole-scene validation tiles (UHD-IQA, source-disjoint)
-    + x2/x4 + val_scores.csv
+    - x2/x4 + val_scores.csv
 - **Ready to ingest:** Wikimedia Commons "Quality images" CC0/PD URL list —
   **11,453 URLs** at `/media/phhofm/SSD/commons_pd/commons_pd_urls.csv`
   (8,213 CC0 + 3,240 PD; 10,407 with width ≥ 2048 px) — see §10.
@@ -34,7 +34,7 @@ LUCID pipeline in this repo.
   than val/test), whole-scene 512, 1,888 tiles passed the gates
 - Merged + renumbered → `lucid_v2_final/` → uploaded to
   `Phips/lucid-pd12m-512-v2` (private, 265 files: 87 gt + 87 x2 + 87 x4 shards
-  + scores.csv with `domain` column + README)
+  - scores.csv with `domain` column + README)
 - Completion marker: `/media/phhofm/SSD/lucid_v2_final/MERGE_DONE`
 
 **Handoff:** the next conversation should (a) run polycheck onboarding/polish
@@ -71,7 +71,7 @@ Committed in this repo:
 ## 4. Current gate stack (calibrated)
 
 | gate | threshold | notes |
-|---|---|---|
+| --- | --- | --- |
 | entropy | ≥ 5.2 | flat/empty |
 | Laplacian var | 80–10,000 | destroyed blur / extreme sharpen |
 | gradient energy | ≥ 0.70 | textureless |
@@ -86,6 +86,7 @@ Committed in this repo:
 | dedupe cosine | ≤ 0.96 | ResNet-18; seeded across dataset generations |
 
 Key calibration facts:
+
 - PSISRD val125 reference: topiq p01 = 0.665, niqe p95 = 6.65,
   qrealign p01 = 0.77, clipiqa+ ≥ 0.38 keeps 100%.
 - **Whole-scene 512 vs native 1:1 crops matter enormously** for the learned
@@ -98,6 +99,7 @@ Key calibration facts:
 ## 5. Datasets
 
 ### `Phips/lucid-pd12m-512` (v1 — training)
+
 - 172,588 tiles from a 2% uniform sample of PD12M (250k of 12.4M images)
 - Layout: `gt/` (87 shards), `x2/` (87), `x4/` (87), `gt_scores.csv`,
   `contact_gt.png`, `complexity_histogram.png`, `README.md`
@@ -106,6 +108,7 @@ Key calibration facts:
 - Local copies: `/media/phhofm/SSD/pd12m_v1/` (tiles, ledgers, `v1_pool.npy`)
 
 ### `Phips/lucid-val-512` (validation)
+
 - 136 whole-scene 512 tiles from 136 distinct UHD-IQA val+test photos
 - GT = short side scaled to 512 + center crop (the PSISRD val convention)
 - Source-disjoint from training and from UHD training split
@@ -116,6 +119,7 @@ Key calibration facts:
   (all uhdiqa), signal metrics, four IQA scores
 
 ### `Phips/lucid-pd12m-512-v2` (final finetune tier — building)
+
 - **PD12M round 2**: rows 2000–4000 per parquet (250k fresh images,
   source-disjoint from v1) → ~184k projected tiles
 - **UHD-IQA training split**: 4,269 4K CC0 photos, whole-scene 512 →
@@ -129,6 +133,7 @@ Key calibration facts:
   `/media/phhofm/SSD/lucid_v2_final/`
 
 ### Measured novelty (v2 vs v1, 833-tile sample)
+
 max cosine similarity to any v1 tile: median 0.873; 28.9% >0.90;
 2.1% >0.95; 1.4% >0.96. Interpretation: new photos, same corpus distribution
 (CLIP category histograms v1 vs v2 differ by only a few points). At the
@@ -187,6 +192,7 @@ Note the scripts reference `/tmp/kilo/...` paths internally (e.g.
 `v2_finalize.sh` calls `/tmp/kilo/merge_v2.py`), hence the copy-back step.
 
 Monitoring:
+
 ```bash
 tail -f /media/phhofm/SSD/pd12m_v2/stream.log
 tail -f /media/phhofm/SSD/pd12m_v2/merge.log
@@ -198,7 +204,7 @@ find /media/phhofm/SSD/pd12m_v2/workspace/scored -name '*.png' | wc -l
 ## 8. Ops scripts (scripts/ops/)
 
 | script | purpose |
-|---|---|
+| --- | --- |
 | `pd12m_expand.py` | rolling PD12M driver, offset slices, seeded dedupe/finalize |
 | `pd12m_stream.py` | v1 (round 1) driver, kept for reference |
 | `v2_finalize.sh` | orchestrator: waits for v2, gates UHD, runs merge |

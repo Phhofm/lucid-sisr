@@ -15,11 +15,13 @@ Completed tasks marked with (✓). Remaining tasks (T14-T22) are deferred.
 1. Work through the tasks **in order** (T1, T2, T3, …). Do not skip ahead. Later tasks assume earlier ones are done.
 2. After **every** task, run the verification commands listed in that task. If tests fail, fix the failure before moving on. Never delete a failing test to make it pass — fix the code or fix the test's *call site* if the task explicitly changed a signature.
 3. Baseline check before starting:
+
     ```bash
     cd /home/phhofm/Documents/GitHub/lucid-sisr
     python -m pytest tests/ -x -q          # must pass before you begin
     ruff check lucid/ tests/               # note any pre-existing warnings
     ```
+
 4. General rules:
     - Match the existing code style (Google-style docstrings, `logging` module, type hints, `from __future__ import annotations`).
     - Do not reformat code you are not changing.
@@ -65,10 +67,12 @@ Completed tasks marked with (✓). Remaining tasks (T14-T22) are deferred.
 ### T5. Make tile-name parsing robust (B6) and record true source paths in lineage (B7) ✓
 
 #### 5a. Robust stem parsing ✓
+
 - Added `source_stem_for_tile()` helper in `finalize.py`.
 - Updated `_tag_for_tile` and `_collect_per_image_stats` to use it.
 
 #### 5b. True source path in the scores CSV and lineage ✓
+
 - Added `source_image` column to scores CSV header.
 - Added `source_image` parameter to `_score_staged_tiles` and `_score_batch`.
 - Passed `img_path` from `run_ingest` through scoring to CSV.
@@ -153,15 +157,19 @@ Completed tasks marked with (✓). Remaining tasks (T14-T22) are deferred.
 ## PHASE 4 — Documentation (DEFERRED)
 
 ### T17. Fix README drift (D1–D7) - DEFERRED
+
 - Update CLI table, pipeline diagram, install section, output structure notes.
 
 ### T18. Fix the HuggingFace article (D8) - DEFERRED
+
 - Correct DiverSEG link and add CLIP-IQA/metric descriptions.
 
 ### T19. Align `PIPELINE.md` and `AGENTS.md` with reality - DEFERRED
+
 - Update workspace layout notes for `stage/` directory, removed singleton.
 
 ### T20. CHANGELOG and version bump - DEFERRED
+
 - (Version already bumped to 3.1.0, CHANGELOG updated.)
 
 ---
@@ -169,10 +177,12 @@ Completed tasks marked with (✓). Remaining tasks (T14-T22) are deferred.
 ## PHASE 5 — Optional performance improvements (DEFERRED)
 
 ### T21. Cheaper brute-force dedupe pool and fewer GC stalls - DEFERRED
+
 - Batch `torch.cat` operations in dedupe loop.
 - Remove per-batch `gc.collect()` calls.
 
 ### T22. Reuse one `BufferedTileWriter` across the whole ingest run - DEFERRED
+
 - Create writer once in `run_ingest` rather than per-image in `score_staged_tiles`.
 
 ---
@@ -182,6 +192,7 @@ Completed tasks marked with (✓). Remaining tasks (T14-T22) are deferred.
 **Completed:** All Phase 1 (T1-T8) + Phase 2 (T9-T11) + T12 tasks.
 
 **Still deferred:**
+
 - T13: Split filtering.py into scoring/reports (significant refactoring)
 - T14: Move hardware detection to hardware.py
 - T15: Fix save_tile_atomic + batch source registration
