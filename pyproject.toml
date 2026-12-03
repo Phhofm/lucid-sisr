@@ -110,7 +110,7 @@ known_first_party = ["calibrate_icnet", "release_lib"]
 [tool.deptry.per_rule_ignores]
 # Declared intentionally: dev tooling lives in [dev], accelerator extras are
 # opt-in tiers, never imported directly by the package.
-DEP002 = ["pytest", "ruff", "intel-extension-for-pytorch"]
+DEP002 = ["pytest", "ruff", "mypy", "intel-extension-for-pytorch"]
 # Capability detection: torch_directml is probed at runtime to report the
 # device label; users install it manually (no packaging extra anymore).
 DEP001 = ["torch_directml"]
