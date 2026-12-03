@@ -23,7 +23,7 @@ None of these are code defects — runtime deps are missing from the linting ven
 ## mypy — real (4)
 
 | # | File:Line | Code | Verdict | Reason |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | M1 | `lucid/gui.py:456` | [assignment] `self.process` declared `None`, assigned `Popen[str]` | **FIX** | Real type error. Annotate field as `Popen[str] \| None`. |
 | M2 | `lucid/core/finalize.py:110-112` | [operator]/[attr-defined]/[call-overload] `rec["original_name"]` typed `object` so `.split()` and `.get(...)` are rejected | **FIX** | Cast to `str` (CSV row is `dict[str, str]`). |
 | M3 | `lucid/core/filtering.py:443, 593` | [name-defined] `np` is not defined; the code uses `"np.ndarray"` in two string annotations but `numpy` was never imported | **FIX** | **Real latent bug** — the `# noqa: F821` comment hides it from ruff. Add `import numpy as np`. |
@@ -35,7 +35,7 @@ None of these are code defects — runtime deps are missing from the linting ven
 ## SonarQube (14)
 
 | # | File:Line | Rule | Sev | Verdict | Reason |
-|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- |
 | S1 | `lucid/core/filtering.py:35` run_ingest | S3776 cognitive 64→15 | CRITICAL | **DEFER** | 175 lines, 6 nested concerns. Out of scope for a sweep; would touch all 4 ingest helpers. |
 | S2 | `lucid/core/filtering.py:268` extract_tiles_to_staging | S3776 cognitive 24→15 | CRITICAL | **DEFER** | 80 lines, signal filter + tile coord math. Not a one-evening job. |
 | S3 | `lucid/core/filtering.py:354` _score_tiles_gpu | S3776 cognitive 17→15 | CRITICAL | **FIX** | Only 2 over; one well-scoped extract fixes it. |
@@ -55,7 +55,7 @@ None of these are code defects — runtime deps are missing from the linting ven
 ## Summary
 
 | Verdict | Count |
-|---|---|
+| --- | --- |
 | **FIX** | 12 (1 ruff + 4 mypy + 7 sonar) |
 | **DEFER** | 9 (1 mypy + 8 sonar) |
 | **FP/env** | 38 (mypy env noise) |

@@ -1,5 +1,8 @@
 # LUCID - Agent Development Guide
 
+**Project state / operational context:** see [`docs/LUCID_STATUS.md`](docs/LUCID_STATUS.md)
+(current datasets, running jobs, thresholds, resume commands).
+
 ## Architecture Overview (v3.0)
 
 LUCID is a unified pipeline for SISR dataset filtering. It runs as a **single CLI command**:
@@ -10,7 +13,7 @@ python -m lucid --input /path/to/raw_images --output /path/to/filtered_tiles
 
 ### Pipeline Flow
 
-```
+```text
 Input images
     │
     ▼
@@ -57,7 +60,7 @@ Input images
 
 When run with `--output /workspace` and `--input /raw/{photos}`:
 
-```
+```text
 /workspace/
 ├── tiles/                          # Final filtered tiles
 ├── master_lineage.csv              # Tile -> source mapping
@@ -90,7 +93,7 @@ scratch directory on a fast drive independently of the final output destination.
 
 ### CLI Arguments
 
-```
+```text
 --input PATH          Required: Input folder with images
 --output PATH         Required: Output folder for final tiles
 --workspace PATH      Optional: Scratch workspace (default: lucid_workspace_<input> inside output)

@@ -1,4 +1,4 @@
-# Don't Replace Tools. Compose With Them.
+# Don't Replace Tools. Compose With Them
 
 *A short essay on using LLMs where they help, and not where they don't.*
 
@@ -22,7 +22,7 @@ I did the harder move. Here's what I found.
 
 The shape of the approach is a tooling pyramid. The base of the pyramid is the cheap, deterministic, locally-runnable tools that have been around for years. The apex is the LLM, doing the only thing it's genuinely better at than the tools below it: semantic judgment about a small, focused input.
 
-```
+```text
                           ┌─────────────┐
                           │     LLM     │   ← reads tool output,
                           │   (judge)   │     validates, decides
@@ -49,7 +49,7 @@ The point is not that any of these is better than the others. It's that each is 
 For LUCID specifically, here's the baseline I started with:
 
 | Tool | Findings | Time |
-|---|---|---|
+| --- | --- | --- |
 | `ruff check` | 1 | 0.1s |
 | `mypy lucid/` | 42 (38 env noise + 4 real) | 5s |
 | `semgrep` (8 community rulesets) | 0 | 12s |
@@ -70,7 +70,7 @@ Then I — the LLM — read each finding, fetched the file context, and produced
 After the conservative pass:
 
 | Tool | Findings | Delta |
-|---|---|---|
+| --- | --- | --- |
 | `ruff check` | 0 | −1 |
 | `mypy lucid/` (real) | 0 | −4 |
 | `mypy` (env noise) | 34 | −4 (mostly from `# type: ignore` adds) |
@@ -141,7 +141,7 @@ After that, the loop is:
 4. Re-run. Show the delta.
 5. *Then* bring in the LLM for the semantic review of the actual pipeline logic.
 
-## Don't replace tools. Compose with them.
+## Don't replace tools. Compose with them
 
 The pattern I keep seeing, in myself and in others, is to over-trust whatever is newest. Blockchains were the right answer to one specific problem and the wrong answer to most of the problems people tried to use them for. LLMs are the right answer to *some* problems, and I think we'll spend a few years figuring out which ones — but the answer is not "everything."
 
@@ -153,4 +153,4 @@ That's the boring move. It is also, in my experience, the move that ships workin
 
 ---
 
-*Tools used in this post: ruff 0.15, mypy 2.1, semgrep 1.165, SonarQube 9.9 LTS Community, Docker. Worked example: [lucid-sisr](https://github.com/lucid-sisr/lucid-sisr), a 1,400-line Python SISR dataset filtering pipeline. Full triage report in `reports/TRIAGE.md`; deferred items in `reports/DEFERRED.md`.*
+*Tools used in this post: ruff 0.15, mypy 2.1, semgrep 1.165, SonarQube 9.9 LTS Community, Docker. Worked example: [lucid-sisr](https://github.com/Phhofm/lucid-sisr), a 1,400-line Python SISR dataset filtering pipeline. Full triage report in `reports/TRIAGE.md`; deferred items in `reports/DEFERRED.md`.*

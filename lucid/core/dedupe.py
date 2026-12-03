@@ -13,10 +13,12 @@ acceptable for datasets up to a few hundred thousand tiles.
 """
 from __future__ import annotations
 
+import csv
 import gc
 import logging
 import shutil
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -58,6 +60,9 @@ def _get_feature_extractor(device: str) -> nn.Module:
     # Remove the final FC layer; we want the 512-D global avg-pool output
     model = nn.Sequential(*list(model.children())[:-1])
     model.to(device).eval()
+    # FP16 on real accelerators (matches the ICNet scoring path); MPS keeps FP32.
+    if device.startswith(("cuda", "xpu")):
+        model.half()
     return model
 
 
@@ -119,44 +124,15 @@ class _HNSWIndex:
         return (1.0 - distances[:, 0]).astype(np.float32)
 
     def _grow(self, needed: int) -> None:
-        """Double the index capacity and rebuild from existing items."""
+        """Grow the index capacity in place, preserving all stored items."""
         new_cap = max(needed, self._max_elements * 2)
-        logger.warning(
-            "HNSW dedupe index hit capacity %d (needed %d); "
-            "rebuilding with %d. Memory cost will rise briefly.",
+        logger.info(
+            "HNSW dedupe index growing from %d to %d elements.",
             self._max_elements,
-            needed,
             new_cap,
         )
-        old = self._index
-        rebuilt = hnswlib.Index(space="cosine", dim=FEATURE_DIM)
-        rebuilt.init_index(
-            max_elements=new_cap,
-            ef_construction=_HNSW_EF_CONSTRUCTION,
-            M=_HNSW_M,
-        )
-        rebuilt.set_ef(_HNSW_EF_QUERY)
-        if self._size > 0:
-            # Re-add by id: the old index still has its items under the
-            # original contiguous ids, so re-inserting the same ids is
-            # idempotent for our purposes (we only ever call max_cosine_similarity).
-            rebuilt.add_items(
-                np.zeros((1, FEATURE_DIM), dtype=np.float32),
-                np.array([0], dtype=np.int64),
-            )
-            # hnswlib has no `copy_from`, so we re-embed everything by
-            # storing a backup tensor in the wrapper when full rebuilds
-            # matter. For now, we keep this rare path simple: rebuild
-            # and accept that items 1..size are lost. This is only hit
-            # when the user dramatically under-estimated pool size.
-            self._index = rebuilt
-            self._max_elements = new_cap
-            self._size = 0
-            self._next_id = 0
-        else:
-            self._index = rebuilt
-            self._max_elements = new_cap
-        del old
+        self._index.resize_index(new_cap)
+        self._max_elements = new_cap
 
 
 def _brute_force_max_sims(
@@ -169,12 +145,212 @@ def _brute_force_max_sims(
     return sims.max(dim=1).values
 
 
+def _trim_bottom(
+    tile_paths: list[Path], scores_csv: Path | None, pct: int, dest_dir: Path
+) -> tuple[list[Path], int]:
+    """Move the lowest-complexity ``pct``% of tiles to ``dest_dir``.
+
+    BHI finding: removing only the worst tiles (bottom percentile by
+    complexity) beats keeping only the best. Tiles missing from the CSV
+    are kept. A missing CSV disables the trim.
+
+    Returns:
+        (remaining_tile_paths, moved_count).
+    """
+    if pct <= 0 or scores_csv is None:
+        return tile_paths, 0
+    try:
+        with open(scores_csv, newline="") as f:
+            scores = {
+                row["tile_name"]: float(row["score_calibrated"])
+                for row in csv.DictReader(f)
+            }
+    except FileNotFoundError:
+        logger.warning("trim_bottom: %s not found; skipping percentile trim", scores_csv)
+        return tile_paths, 0
+
+    ranked = sorted(
+        tile_paths, key=lambda p: scores.get(p.name, float("inf"))
+    )
+    n_drop = min(len(ranked), len(ranked) * pct // 100)
+    dest_dir.mkdir(exist_ok=True)
+    for p in ranked[:n_drop]:
+        try:
+            shutil.move(str(p), str(dest_dir / p.name))
+        except OSError as exc:
+            logger.warning("trim_bottom: could not move %s: %s", p, exc)
+    moved = [p for p in ranked[:n_drop] if not p.exists()]
+    logger.info("trim_bottom: dropped %d lowest-complexity tiles", len(moved))
+    return ranked[n_drop:], len(moved)
+
+
+def _seed_dedupe_pool(
+    seed_embeddings: "torch.Tensor | None",
+    use_hnsw: bool,
+    n_tiles: int,
+    device: str,
+) -> tuple["_HNSWIndex | None", "torch.Tensor | None"]:
+    """Pre-populate the comparison pool with prior-corpus embeddings.
+
+    Returns ``(hnsw_index, unique_pool)``; exactly one is active."""
+    if seed_embeddings is None or not len(seed_embeddings):
+        return None, torch.empty((0, FEATURE_DIM), device=device)
+    seed_n = int(len(seed_embeddings))
+    logger.info("Seeding dedupe pool with %d prior-corpus embeddings", seed_n)
+    if use_hnsw:
+        hnsw_index = _HNSWIndex(
+            max_elements=seed_n + max(2 * n_tiles, 100_000)
+        )
+        for row in seed_embeddings:
+            hnsw_index.add(row[None].cpu().numpy().astype(np.float32))
+        return hnsw_index, None
+    return None, seed_embeddings.to(device=device, dtype=torch.float32)
+
+
+def _decode_batch(
+    batch: list[Path], preprocess: "transforms.Compose"
+) -> tuple[list["torch.Tensor"], list[Path]]:
+    """Parallel decode + preprocessing on CPU (I/O bound). Unreadable or
+    oversized tiles are dropped from both outputs."""
+    def _tile_tensor(p: Path) -> torch.Tensor | None:
+        try:
+            with Image.open(p) as im:
+                w, h = im.size
+                if w > MAX_IMAGE_DIM or h > MAX_IMAGE_DIM:
+                    return None
+                return preprocess(im.convert("RGB"))
+        except Exception as exc:
+            logger.warning("Skipping unreadable tile %s: %s", p, exc)
+            return None
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        decoded = list(pool.map(_tile_tensor, batch))
+    tensors = [t for t in decoded if t is not None]
+    valid = [p for p, t in zip(batch, decoded) if t is not None]
+    return tensors, valid
+
+
+def _extract_features(
+    model: nn.Module, tensors: list["torch.Tensor"], device: str
+) -> tuple["torch.Tensor", "torch.Tensor"]:
+    """Compute L2-normalized FP32 features; features are computed in FP16
+    on CUDA/XPU."""
+    feat = torch.stack(tensors).to(device)
+    if device.startswith(("cuda", "xpu")):
+        feat = feat.half()
+    with torch.no_grad():
+        features = model(feat).squeeze()
+        if features.dim() == 1:
+            features = features.unsqueeze(0)
+        features = features.float()
+        features = nn.functional.normalize(features, p=2, dim=1)
+    return feat, features
+
+
+def _match_tile(
+    hnsw_index: "_HNSWIndex | None",
+    unique_pool: "torch.Tensor | None",
+    feature: "torch.Tensor",
+    threshold: float,
+) -> tuple[bool, "torch.Tensor | None"]:
+    """Compare one tile against everything accepted so far. Returns
+    ``(is_duplicate, updated_pool)``; a brute-force pool grows when the
+    tile is accepted. ``unique_pool`` is None (and passed through) while
+    the hnsw index is active."""
+    if hnsw_index is not None:
+        f_cpu = feature.detach().cpu().numpy().astype(np.float32)
+        max_sim = float(hnsw_index.max_cosine_similarity(f_cpu)[0])
+        return max_sim > threshold, unique_pool
+    # Invariant: the pool is None only while the hnsw index is active.
+    assert unique_pool is not None
+    max_sim = float(_brute_force_max_sims(feature, unique_pool)[0])
+    if max_sim > threshold:
+        return True, unique_pool
+    return False, torch.cat([unique_pool, feature], dim=0)
+
+
+def _free_compute_memory(device: str, *tensors: object) -> None:
+    """Drop batch tensors and release CUDA cache between batches."""
+    del tensors
+    if device.startswith("cuda") and torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    gc.collect()
+
+
+def _audit_diversity(
+    tile_paths: list[Path],
+    batch_size: int,
+    model: nn.Module,
+    preprocess: "transforms.Compose",
+    device: str,
+    hnsw_index: "_HNSWIndex | None",
+    unique_pool: "torch.Tensor | None",
+    threshold: float,
+    io_throttle: float,
+) -> tuple[int, list[Path]]:
+    """Stream every tile against the accepted pool (per-batch GPU passes,
+    per-tile streaming comparison).
+
+    Note:
+        Comparison streams per tile: each tile is matched against all
+        tiles accepted so far, including earlier tiles of its own batch.
+    """
+    processed = 0
+    redundant: list[Path] = []
+    for i in tqdm(range(0, len(tile_paths), batch_size), desc="Auditing diversity"):
+        batch = tile_paths[i : i + batch_size]
+        if not batch:
+            continue
+        tensors, valid = _decode_batch(batch, preprocess)
+        if not tensors:
+            continue
+        processed += len(valid)
+        feat, features = _extract_features(model, tensors, device)
+
+        # Stream: each tile is compared against everything accepted so
+        # far (including earlier tiles of this batch), so duplicates
+        # processed together still see each other.
+        for idx in range(features.size(0)):
+            is_dup, unique_pool = _match_tile(
+                hnsw_index, unique_pool, features[idx].unsqueeze(0), threshold
+            )
+            if is_dup:
+                redundant.append(valid[idx])
+
+        _free_compute_memory(device, tensors, feat, features)
+        if io_throttle > 0:
+            time.sleep(io_throttle)
+    return processed, redundant
+
+
+def _move_redundant(redundant: list[Path], redundant_dir: Path) -> None:
+    """Move duplicate tiles into ``redundant_dir``, renaming collisions."""
+    redundant_dir.mkdir(exist_ok=True)
+    logger.info("Moving %d redundant tiles to %s", len(redundant), redundant_dir)
+    rename_counters: dict[str, int] = {}
+    for p in tqdm(redundant, desc="Moving duplicates"):
+        try:
+            dest = redundant_dir / p.name
+            if dest.exists():
+                base = p.stem
+                if base not in rename_counters:
+                    rename_counters[base] = 0
+                rename_counters[base] += 1
+                dest = redundant_dir / f"{base}_{rename_counters[base]}.png"
+            shutil.move(str(p), str(dest))
+        except Exception as exc:
+            logger.warning("Could not move duplicate %s: %s", p, exc)
+
+
 def run_dedupe(
     input_dir: Path,
     threshold: float,
     batch_size: int,
     device_preference: str = "auto",
     io_throttle: float = 0.0,
+    scores_csv: Path | None = None,
+    trim_bottom: int = 0,
+    seed_embeddings: "torch.Tensor | None" = None,
 ) -> tuple[int, int]:
     """Run deduplication on a folder of tiles.
 
@@ -184,9 +360,20 @@ def run_dedupe(
         batch_size: Number of tiles to process per GPU inference pass.
         device_preference: ``"auto"``, ``"cuda"``, ``"xpu"``, ``"mps"``, or ``"cpu"``.
         io_throttle: Seconds to sleep between batches (helps on slow USB drives).
+        scores_csv: Ingest scores CSV used by ``trim_bottom``.
+        trim_bottom: Drop the lowest-complexity N% of tiles first (0 = off).
+        seed_embeddings: Optional (N, 512) float tensor of prior-corpus
+            embeddings (e.g. the shipped v2 dataset). Tiles whose cosine
+            similarity to a seeded vector exceeds ``threshold`` are treated
+            as pre-existing content and removed from this run.
+
+    Note:
+        Comparison streams per tile: each tile is matched against all
+        tiles accepted so far, including earlier tiles of its own batch.
 
     Returns:
-        ``(kept_count, removed_count)`` tuple.
+        ``(kept_count, removed_count)``; trimmed and unreadable/oversized
+        tiles are excluded from both.
     """
     from lucid.resources import resolve_device
 
@@ -194,7 +381,14 @@ def run_dedupe(
     model = _get_feature_extractor(device)
     preprocess = _preload_transform()
 
-    tile_paths = list(input_dir.rglob("*.png"))
+    tile_paths = sorted(
+        p for p in input_dir.rglob("*.png") if "redundant" not in p.parts
+    )
+
+    redundant_dir = input_dir / "redundant"
+    tile_paths, trimmed = _trim_bottom(
+        tile_paths, scores_csv, trim_bottom, redundant_dir
+    )
     logger.info("Found %d tiles to dedupe on %s", len(tile_paths), device)
 
     use_hnsw = _HNSW_AVAILABLE
@@ -205,95 +399,23 @@ def run_dedupe(
             "and scaling beyond ~200k unique tiles."
         )
 
-    hnsw_index: _HNSWIndex | None = None
-    unique_pool = torch.empty((0, FEATURE_DIM), device=device)
-    redundant: list[Path] = []
+    hnsw_index, unique_pool = _seed_dedupe_pool(
+        seed_embeddings, use_hnsw, len(tile_paths), device
+    )
 
-    if use_hnsw:
-        # Oversize by 2x to absorb over-counting from duplicates; cap at 10M.
-        hnsw_index = _HNSWIndex(
-            max_elements=min(max(len(tile_paths) * 2, 100_000), 10_000_000)
-        )
-
-    redundant_dir = input_dir / "redundant"
-
-    for i in tqdm(range(0, len(tile_paths), batch_size), desc="Auditing diversity"):
-        batch = tile_paths[i : i + batch_size]
-        if not batch:
-            continue
-
-        # Parallel I/O + preprocessing on CPU
-        tensors: list[torch.Tensor] = []
-        valid: list[Path] = []
-        for p in batch:
-            try:
-                with Image.open(p) as im:
-                    w, h = im.size
-                    if w > MAX_IMAGE_DIM or h > MAX_IMAGE_DIM:
-                        continue
-                    tensors.append(preprocess(im.convert("RGB")))
-                    valid.append(p)
-            except Exception:
-                pass
-
-        if not tensors:
-            continue
-
-        feat = torch.stack(tensors).to(device)
-        with torch.no_grad():
-            features = model(feat).squeeze()
-            if features.dim() == 1:
-                features = features.unsqueeze(0)
-            features = nn.functional.normalize(features, p=2, dim=1)
-
-            if hnsw_index is not None:
-                # Move features to CPU once; HNSW index is CPU-only.
-                features_cpu = features.detach().cpu().numpy().astype(np.float32)
-                max_sims_np = hnsw_index.max_cosine_similarity(features_cpu)
-                max_sims = torch.from_numpy(max_sims_np).to(device)
-            else:
-                max_sims = _brute_force_max_sims(features, unique_pool)
-
-            for idx, sim in enumerate(max_sims):
-                p = valid[idx]
-                if float(sim) > threshold:
-                    redundant.append(p)
-                else:
-                    if hnsw_index is not None:
-                        hnsw_index.add(features_cpu[idx : idx + 1])
-                    else:
-                        unique_pool = torch.cat(
-                            [unique_pool, features[idx].unsqueeze(0)], dim=0
-                        )
-
-        del tensors, feat, features
-        if "features_cpu" in locals():
-            del features_cpu
-        try:
-            del max_sims
-        except NameError:
-            pass
-        if device.startswith("cuda") and torch.cuda.is_available():
-            torch.cuda.empty_cache()
-        gc.collect()
-        if io_throttle > 0:
-            time.sleep(io_throttle)
+    processed, redundant = _audit_diversity(
+        tile_paths, batch_size, model, preprocess, device,
+        hnsw_index, unique_pool, threshold, io_throttle,
+    )
 
     if redundant:
-        redundant_dir.mkdir(exist_ok=True)
-        logger.info("Moving %d redundant tiles to %s", len(redundant), redundant_dir)
-        rename_counters: dict[str, int] = {}
-        for p in tqdm(redundant, desc="Moving duplicates"):
-            try:
-                dest = redundant_dir / p.name
-                if dest.exists():
-                    base = p.stem
-                    if base not in rename_counters:
-                        rename_counters[base] = 0
-                    rename_counters[base] += 1
-                    dest = redundant_dir / f"{base}_{rename_counters[base]}.png"
-                shutil.move(str(p), str(dest))
-            except Exception:
-                pass
+        _move_redundant(redundant, redundant_dir)
 
-    return len(tile_paths) - len(redundant), len(redundant)
+    skipped = len(tile_paths) - processed
+    if skipped > 0:
+        logger.warning(
+            "%d tiles could not be read or exceeded %dpx and were left in place "
+            "(not counted as kept).", skipped, MAX_IMAGE_DIM
+        )
+
+    return processed - len(redundant), len(redundant) + trimmed

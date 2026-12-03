@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageFile
+from PIL import Image, ImageFile, ImageOps
 
 logger = logging.getLogger(__name__)
 
@@ -16,20 +16,6 @@ ImageFile.LOAD_TRUNCATED_IMAGES = False
 
 # Maximum dimension for a single image before we downscale
 MAX_IMAGE_DIM = 8192
-
-
-def probe_image(path: Path) -> tuple[int, int, str] | None:
-    """Quickly probe image dimensions and mode without full decode.
-
-    Returns:
-        (width, height, mode) or None if the file is not a valid image.
-    """
-    try:
-        with Image.open(path) as im:
-            return im.size[0], im.size[1], im.mode
-    except Exception as exc:
-        logger.debug("Image probe failed for %s: %s", path, exc)
-        return None
 
 
 def validate_image(path: Path, strict: bool = False) -> tuple[Image.Image, tuple[int, int]] | None:
@@ -43,7 +29,7 @@ def validate_image(path: Path, strict: bool = False) -> tuple[Image.Image, tuple
         PIL Image in RGB mode and its (width, height) tuple, or None.
     """
     try:
-        im = Image.open(path)
+        im: Image.Image = Image.open(path)
         im.load()  # Force eager decode to catch truncation errors
         if im.mode != "RGB":
             im = im.convert("RGB")
@@ -80,13 +66,22 @@ def load_image_as_rgb(path: Path, max_dim: int = MAX_IMAGE_DIM) -> np.ndarray | 
         RGB array or None on failure.
     """
     try:
-        with Image.open(path) as im:
+        with Image.open(path) as opened:
+            # EXIF orientation: phone/Flickr photos are stored sideways;
+            # tile the displayed frame, not the raw pixel order.
+            im: Image.Image = ImageOps.exif_transpose(opened)
             w, h = im.size
+            if im.mode in ("I", "I;16", "I;16B", "I;16L", "I;16N", "F"):
+                logger.warning(
+                    "Source %s is %s-mode (likely >8-bit); PIL silently "
+                    "collapses it during RGB conversion — verify RAW export.",
+                    path.name, im.mode,
+                )
             if w > max_dim or h > max_dim:
                 # Downscale to max_dim while preserving aspect
                 # Use BICUBIC to prevent halo/ringing artifacts associated with Lanczos
                 scale = max_dim / max(w, h)
-                im = im.resize((int(w * scale), int(h * scale)), Image.BICUBIC)
+                im = im.resize((int(w * scale), int(h * scale)), Image.Resampling.BICUBIC)
             if im.mode != "RGB":
                 im = im.convert("RGB")
             return np.array(im)

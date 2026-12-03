@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lucid-sisr"
-version = "3.0.0"
+version = "3.6.0"
 description = "Mathematical Integrity Filtering for SISR Datasets"
 readme = "README.md"
 license = "MIT"
@@ -36,44 +36,53 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# CLIP-IQA artifact filter (--clipiqa-threshold). Enabled by default when
+# installed; the pipeline logs a warning and skips the stage when missing.
+clipiqa = ["pyiqa>=0.1.10"]
+# pyiqa>=0.1.16 ships qrealign/topiq + declares transformers>=5.0 itself
+iqa = ["pyiqa>=0.1.16"]
 # HNSW approximate nearest-neighbour for dedupe (huge speedup + scales to
 # 10M+ tiles). Falls back to brute-force cosine matmul if not installed.
-ann = ["hnswlib>=0.7"]
+ann = ["hnswlib>=0.7", "pyiqa>=0.1.10"]
 # Intel ARC / discrete Intel GPU support (PyTorch XPU backend).
 xpu = ["intel-extension-for-pytorch>=2.3"]
 # AMD ROCm GPUs require a torch wheel built with HIP; this extra just
 # records the version range to look for.
 rocm = []
-# Windows DirectML (last-resort acceleration on AMD/Intel iGPUs).
-directml = ["torch-directml>=0.2"]
 # matplotlib score-histogram plot in `lucid.core.filtering._write_score_artifacts`.
 # Wrapped in try/except — LUCID runs fine without it, but the plot is
 # generated only when installed.
 plot = ["matplotlib>=3.7"]
 dev = [
     "pytest>=7.0",
-    "ruff>=0.2",
+    # Pinned exact: new ruff minors add lint rules and break CI unprompted.
+    # Bump deliberately, fix findings in the same commit.
+    "ruff==0.17.2",
+    # Pinned exact: same drift policy as ruff. Gate scope: `mypy lucid/`.
+    "mypy==2.4.1",
 ]
-all = ["hnswlib>=0.7"]
+all = ["hnswlib>=0.7", "matplotlib>=3.7", "pyiqa>=0.1.10"]
 
 [project.scripts]
 lucid = "lucid.__main__:main"
 lucid-gui = "lucid.gui:main"
 lucid-calibrate = "lucid.calibrate:main"
+lucid-calibrate-gates = "lucid.calibrate_gates:main"
 
 [project.urls]
-Homepage = "https://github.com/Phhofm/lucid"
-Documentation = "https://github.com/Phhofm/lucid#readme"
-Repository = "https://github.com/Phhofm/lucid"
+Homepage = "https://github.com/Phhofm/lucid-sisr"
+Documentation = "https://github.com/Phhofm/lucid-sisr#readme"
+Repository = "https://github.com/Phhofm/lucid-sisr"
 
 [tool.setuptools.packages.find]
 include = ["lucid*"]
 
 [tool.setuptools.package-data]
-lucid = ["resources/*.json"]
+lucid = ["resources/*.json", "resources/*.pth"]
 
 [tool.ruff]
 line-length = 100
+exclude = ["scripts/ops", ".vulture-whitelist.py"]  # ops scripts; vulture fixture
 target-version = "py310"
 
 [tool.ruff.lint]
@@ -92,5 +101,44 @@ pillow = ["PIL"]
 "intel-extension-for-pytorch" = ["intel_extension_for_pytorch"]
 "torch-directml" = ["torch_directml"]
 
-[tool.deptry.known_first_party]
-"calibrate_icnet" = "In-tree script, intentionally sys.path-injected from lucid.calibrate"
+[tool.deptry]
+# scripts/ops are operational scripts (see [tool.ruff] exclude): their imports
+# (release_lib siblings, huggingface_hub, pyarrow, ...) are not package deps.
+extend_exclude = ["scripts/ops"]
+known_first_party = ["calibrate_icnet", "release_lib"]
+
+[tool.deptry.per_rule_ignores]
+# Declared intentionally: dev tooling lives in [dev], accelerator extras are
+# opt-in tiers, never imported directly by the package.
+DEP002 = ["pytest", "ruff", "intel-extension-for-pytorch"]
+# Capability detection: torch_directml is probed at runtime to report the
+# device label; users install it manually (no packaging extra anymore).
+DEP001 = ["torch_directml"]
+
+[tool.mypy]
+# scripts/ops are operational scripts, held to the same relaxed standard as
+# ruff (see [tool.ruff] exclude). The release gate is `mypy lucid/` (CI).
+exclude = ["scripts/ops"]
+
+[[tool.mypy.overrides]]
+# Third-party libs shipping no py.typed/stubs, or optional extras absent
+# from the CI env ([plot]/[ann]/[iqa] are opt-in; imports are guarded).
+module = [
+    "tqdm",
+    "tqdm.*",
+    "psutil",
+    "psutil.*",
+    "hnswlib",
+    "hnswlib.*",
+    "pyiqa",
+    "pyiqa.*",
+    "torchvision",
+    "torchvision.*",
+    "matplotlib",
+    "matplotlib.*",
+]
+ignore_missing_imports = true
+
+[tool.coverage.run]
+# Tkinter GUI needs a display; verified manually, not unit-testable headless.
+omit = ["lucid/gui.py"]

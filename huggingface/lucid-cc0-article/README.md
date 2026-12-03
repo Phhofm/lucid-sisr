@@ -5,6 +5,7 @@
 This article documents my research journey from BHI filtering to LUCID — a fast, signal-based approach to curating super-resolution training datasets. The goal: find training images that are *technically clean*, not just aesthetically pleasing.
 
 **Quick links:**
+
 - **[LUCID source code](https://github.com/phhofm/lucid)** — filter your own datasets
 - **[`Phips/lucid_cc0`](https://huggingface.co/datasets/Phips/lucid_cc0)** — 231K CC0-licensed filtered tiles (ready to use)
 - **[BHI filtering article](https://huggingface.co/blog/Phips/bhi-filtering)** — the earlier work that started this
@@ -91,7 +92,7 @@ This is why LUCID exists: to detect technical degradations using fast, signal-ba
 LUCID uses six signal-based metrics that are computable in milliseconds each — no neural networks required for the filtering stage:
 
 | Metric | Detects | Threshold |
-|--------|---------|-----------|
+| -------- | --------- | ----------- |
 | **Blockiness** | JPEG 8×8 block artifacts | < 45 |
 | **Aliasing ratio** | Oversharpening halos | < 0.65 |
 | **Noise ratio** | High-frequency noise | < 0.65 |
@@ -111,10 +112,10 @@ This replaces human-centric quality metrics with a learned measure of what's use
 
 ## DiverSeg-IP Validation
 
-The community found that [DiverSEG-IP](https://github.com/tinglyfeng/DiverSeg) — which uses semantic segmentation to curate training data — produced strong validation results. I trained on LUCID-filtered datasets from the same sources (ImageNet+PASS) and compared:
+The community found that [DiverSEG-IP](https://github.com/gohtanii/DiverSeg-dataset) — which uses semantic segmentation to curate training data — produced strong validation results. I trained on LUCID-filtered datasets from the same sources (ImageNet+PASS) and compared:
 
 | Aspect | DiverSEG-IP | LUCID |
-|---|---|---|
+| --- | --- | --- |
 | Segmentation | Required | Not needed |
 | Processing time | Slow (~10–20×) | Fast |
 | Quality outcome | Baseline | Equivalent |
@@ -128,7 +129,7 @@ A CC0-licensed subset of LUCID-filtered tiles is available on HuggingFace:
 **[`Phips/lucid_cc0`](https://huggingface.co/datasets/Phips/lucid_cc0)**
 
 | Property | Value |
-|----------|-------|
+| ---------- | ------- |
 | Tiles | 231,788 (256×256 PNG, ~32 GB) |
 | Sources | [PD12M](https://huggingface.co/datasets/Spawning/PD12M) (CC0, 88%) + [UHD-IQA](https://database.mmsp-kn.de/uhd-iqa-benchmark-database.html) (CC0, 12%) |
 | Complexity threshold | ≥ 0.6 |
@@ -153,7 +154,7 @@ That's it! The ICNet model auto-downloads on first run. The pipeline runs all th
 
 ### Output Structure
 
-```
+```text
 /path/to/filtered_dataset/
 ├── tiles/              # Final filtered tiles (00001_dataset.png, ...)
 └── master_lineage.csv  # Provenance: each tile → source image
@@ -189,7 +190,7 @@ lucid-gui
 All configs are 99% identical (pure bicubic pipeline, Charbonnier loss, AdamW 2e-4, 800K iterations on 4× HAT-M). Only `dataroot_gt` differs:
 
 | Config | Dataset | Tiles |
-|--------|---------|-------|
+| -------- | --------- | ------- |
 | `HAT_M_Probe_Diverseg.yml` | diverseg-ip | 526K |
 | `HAT_M_Probe_El_Co_050.yml` | elite-complex-050 | 342K |
 | `HAT_M_Probe_CC0_06.yml` | lucid_cc0 | 232K |
@@ -212,7 +213,7 @@ All training configs, logs, and screenshots are in the [`lucid-cc0-article`](htt
 
 TensorBoard `.tfevents` converted to human-readable PNG + CSV:
 
-```
+```text
 training_logs/
 ├── diverseg/          # {psnr,ssim,loss}.{png,csv}
 ├── elite_complex_050/ # {psnr,ssim,loss}.{png,csv}

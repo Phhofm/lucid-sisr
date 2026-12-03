@@ -131,3 +131,156 @@ def test_brute_force_max_sims_identical_vector():
     sims = dedupe._brute_force_max_sims(v, pool)
     assert sims.shape == (1,)
     assert float(sims[0]) > 0.99
+
+
+def _sine_tile(freq: float, amp: float = 60.0) -> np.ndarray:
+    """Deterministic structured tile; distinct freqs are far apart in
+    ResNet feature space, keeping dedupe tests off the 0.96 boundary."""
+    x = np.arange(64)
+    tile = np.clip(128 + amp * np.sin(x * freq)[None, :], 0, 255).astype(np.uint8)
+    return np.repeat(tile, 64, axis=0)
+
+
+def test_run_dedupe_trim_bottom_drops_lowest_scoring(tmp_path):
+    """``trim_bottom`` must drop the lowest-complexity percentile of the
+    surviving tiles, using the scores CSV, before similarity auditing.
+
+    BHI finding: removing only the worst tiles beats keeping only the
+    best; this is the percentile prune for it.
+    """
+    import csv as _csv
+
+    import cv2
+
+    csv_path = tmp_path / "scores.csv"
+    with open(csv_path, "w", newline="") as f:
+        w = _csv.writer(f)
+        w.writerow(
+            ["tile_name", "complexity_score", "score_calibrated", "calibration_outlier", "source", "source_image"]
+        )
+        for i in range(10):
+            score = i / 10
+            w.writerow([f"t{i}.png", f"{score}", f"{score}", "0", "", ""])
+
+    # Structured, mutually distinct tiles: only the trim rule decides
+    for i in range(10):
+        cv2.imwrite(str(tmp_path / f"t{i}.png"), _sine_tile(0.5 + 0.1 * i))
+
+    kept, removed = dedupe.run_dedupe(
+        input_dir=tmp_path,
+        threshold=0.9999,
+        batch_size=32,
+        device_preference="cpu",
+        scores_csv=csv_path,
+        trim_bottom=20,
+    )
+    assert (kept, removed) == (8, 2)
+    # The two lowest-complexity tiles (score 0.0 and 0.1) are the ones trimmed
+    assert (tmp_path / "redundant" / "t0.png").exists()
+    assert (tmp_path / "redundant" / "t1.png").exists()
+    assert not (tmp_path / "t0.png").exists()
+
+
+def test_run_dedupe_flags_duplicates_inside_same_batch(tmp_path):
+    """Two byte-identical tiles landing in one batch must collapse to one keeper.
+
+    Regression: max similarities were computed once per batch *before* the
+    add-loop, so duplicates processed together in the same batch never saw
+    each other and both survived. Comparisons must stream against the pool
+    as it grows.
+    """
+    import cv2
+
+    base = _sine_tile(0.5)
+    cv2.imwrite(str(tmp_path / "a.png"), base)
+    cv2.imwrite(str(tmp_path / "b.png"), base)  # byte-identical
+    cv2.imwrite(str(tmp_path / "c.png"), _sine_tile(1.1))
+    cv2.imwrite(str(tmp_path / "d.png"), _sine_tile(1.7))
+
+    kept, removed = dedupe.run_dedupe(
+        input_dir=tmp_path, threshold=0.9999, batch_size=32, device_preference="cpu"
+    )
+    assert (kept, removed) == (3, 1)
+    assert (tmp_path / "redundant" / "b.png").exists()
+
+
+def test_run_dedupe_seed_pool_flags_preexisting_content(tmp_path):
+    """A tile whose ResNet-18 embedding matches the seeded pool (e.g.
+    v2-corpus content) must be dropped from this run's kept set, even
+    though this run never saw it in its own batches."""
+    import cv2
+    import torch
+    from PIL import Image
+
+    base = _sine_tile(0.5)
+    cv2.imwrite(str(tmp_path / "a.png"), base)
+    cv2.imwrite(str(tmp_path / "b.png"), _sine_tile(1.3))
+
+    fe = dedupe._get_feature_extractor("cpu")
+    prep = dedupe._preload_transform()
+    with Image.open(tmp_path / "a.png") as im:
+        t = prep(im.convert("RGB")).unsqueeze(0)
+    with torch.no_grad():
+        seed = torch.nn.functional.normalize(fe(t).squeeze().float()[None], dim=1)
+
+    kept, removed = dedupe.run_dedupe(
+        input_dir=tmp_path,
+        threshold=0.9999,
+        batch_size=8,
+        device_preference="cpu",
+        seed_embeddings=seed,
+    )
+    assert (kept, removed) == (1, 1)
+    assert (tmp_path / "redundant" / "a.png").exists()
+    assert (tmp_path / "b.png").exists()
+
+
+@pytest.mark.skipif(
+    not dedupe.hnswlib_available(),
+    reason="hnswlib not installed; skip HNSW-specific tests",
+)
+def test_hnsw_index_grow_preserves_vectors():
+    """T3: After an index grows, vectors added before the grow are still found.
+
+    Regression test: the old _grow implementation rebuilt the index from scratch,
+    losing all previously added vectors. This test verifies the fixed version
+    uses resize_index() which preserves all items.
+    """
+    idx = dedupe._HNSWIndex(max_elements=4)
+    rng = np.random.default_rng(seed=42)
+
+    # Add 4 vectors - this is within initial capacity
+    first_batch = rng.normal(size=(4, dedupe.FEATURE_DIM)).astype(np.float32)
+    first_batch /= np.linalg.norm(first_batch, axis=1, keepdims=True)
+    idx.add(first_batch)
+
+    # Save one of the first vectors for later query
+    query_vec = first_batch[0:1].copy()
+
+    # Add more vectors to trigger a grow
+    second_batch = rng.normal(size=(4, dedupe.FEATURE_DIM)).astype(np.float32)
+    second_batch /= np.linalg.norm(second_batch, axis=1, keepdims=True)
+    idx.add(second_batch)
+
+    # Query with the first vector - should still find it with high similarity
+    sims = idx.max_cosine_similarity(query_vec)
+    assert sims[0] > 0.99, f"Expected high similarity after grow, got {sims[0]}"
+
+
+def test_run_dedupe_trim_bottom_without_scores_csv_skips_trim(tmp_path):
+    """``scores_csv=None`` with ``trim_bottom`` must skip the trim gracefully,
+    not crash on ``open(None)`` (mypy-found latent bug, 2026-12-02)."""
+    import cv2
+
+    for i in range(3):
+        cv2.imwrite(str(tmp_path / f"t{i}.png"), _sine_tile(0.5))
+
+    kept, removed = dedupe.run_dedupe(
+        input_dir=tmp_path,
+        threshold=0.9999,
+        batch_size=32,
+        device_preference="cpu",
+        scores_csv=None,
+        trim_bottom=20,
+    )
+    assert kept + removed == 3

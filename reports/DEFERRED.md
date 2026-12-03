@@ -9,7 +9,7 @@ These are all large function-level refactors that should be done on dedicated br
 with their own review and test runs. None of them is a runtime bug.
 
 | File:Line | Function | Complexity | Why defer | Suggested approach |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | `lucid/core/filtering.py:35` | `run_ingest` | 64 | 175 lines covering signal filter, staging, scoring, calibration, resume, JPEG warning. | Extract 4 helpers: `_discover_and_register`, `_setup_model_context`, `_stream_score`, `_cleanup_staging`. |
 | `lucid/core/filtering.py:268` | `extract_tiles_to_staging` | 24 | Signal-filtering + tile coord math + CSV writing. | Extract `_iter_signal_passing_tiles` and `_write_ingest_row`. |
 | `lucid/core/finalize.py:14` | `run_finalize` | 22 | Final CSV + copy/move. | Extract `_build_lineage_rows` (the dict-of-dicts build) and `_commit_outputs` (copy/move + per-stage header). |

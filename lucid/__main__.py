@@ -16,8 +16,14 @@ from pathlib import Path
 
 import torch.multiprocessing as mp
 
-from lucid.config import LucidConfig
 from lucid.pipeline import run_pipeline
+
+DEFAULT_GATES = ["topiq_nr:0.665", "clipiqa+:0.45", "niqe:6.5", "qrealign-mini:0.78"]
+
+
+def parse_gate(spec: str) -> tuple[str, float]:
+    name, thr = spec.rsplit(":", 1)
+    return (name, float(thr))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -83,7 +89,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--workers",
         type=int,
-        default=max(1, mp.cpu_count() - 2 or 4),
+        default=max(1, mp.cpu_count() - 2),
         help="CPU worker count",
     )
     parser.add_argument(
@@ -161,11 +167,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--clipiqa-threshold",
         type=float,
-        default=0.3,
+        default=0.0,
         help=(
             "Minimum CLIP-IQA quality score (0.0-1.0) for artifact filtering. "
-            "Removes ringing/haloring and low-quality tiles. "
-            "Set to 0.0 or pass --no-clipiqa to disable. Default: 0.3"
+            "Perceptual metric: opt-in so runs stay reproducible without "
+            "pyiqa. Requires `pip install lucid-sisr[clipiqa]`."
         ),
     )
     parser.add_argument(
@@ -173,7 +179,61 @@ def build_parser() -> argparse.ArgumentParser:
         dest="clipiqa_threshold",
         action="store_const",
         const=0.0,
-        help="Disable CLIP-IQA quality filtering",
+        help="Disable CLIP-IQA quality filtering (also the default)",
+    )
+    parser.add_argument(
+        "--iqa-gate",
+        action="append",
+        default=DEFAULT_GATES,
+        metavar="METRIC:THRESHOLD",
+        help=(
+            "pyiqa perceptual gate; repeatable, runs in given order "
+            "(cheapest first). Any pyiqa metric works, e.g. "
+            "--iqa-gate topiq_nr:0.45 --iqa-gate qrealign-mini:0.4. "
+            "Threshold semantics follow the metric's direction "
+            "(niqe-style lower-better respected). Requires the `iqa` "
+            "extra: pip install -e \".[iqa]\""
+        ),
+    )
+    parser.add_argument(
+        "--no-iqa",
+        dest="iqa_gate",
+        action="store_const",
+        const=[],
+        help="Disable the perceptual tier entirely (signal gates only)",
+    )
+    parser.add_argument(
+        "--seed-pool",
+        type=Path,
+        default=None,
+        help=".npy of (N,512) embeddings from a previous dataset generation; "
+        "tiles similar to that pool are excluded at the dedupe stage "
+        "(keeps dataset generations source-disjoint in content)",
+    )
+    parser.add_argument(
+        "--simple-names",
+        dest="simple_names",
+        action="store_true",
+        default=True,
+        help="Final tile names as bare sequential IDs (00001.png) — "
+        "default. Provenance stays in master_lineage.csv and the scores "
+        "ledger keeps original tile names.",
+    )
+    parser.add_argument(
+        "--tagged-names",
+        dest="simple_names",
+        action="store_false",
+        help="Keep the dataset tag in final names (00001_<tag>.png)",
+    )
+    parser.add_argument(
+        "--trim-bottom",
+        type=int,
+        default=0,
+        help=(
+            "Drop the lowest-complexity N%% of tiles at the dedupe stage "
+            "(0 = off). BHI finding: removing only the worst tiles beats "
+            "keeping only the best."
+        ),
     )
     return parser
 
@@ -199,30 +259,8 @@ def main() -> int:
         )
     resolved_output = args.positional_output or args.output
 
-    # Initialize singleton config
-    cfg = LucidConfig.get()
-    cfg.input_dir = Path(resolved_input)
-    cfg.output_dir = Path(resolved_output)
-    cfg.workspace = Path(args.workspace) if args.workspace else None
-    cfg.tile_size = args.tile_size
-    cfg.dedupe_threshold = args.dedupe_threshold
-    cfg.batch_size = args.batch
-    cfg.max_workers = args.workers
-    cfg.max_vram_gb = args.max_vram_gb
-    cfg.multiscale = args.multiscale
-    cfg.io_throttle_ms = args.io_throttle_ms / 1000.0
-    cfg.strict = args.strict
-    cfg.resume = args.resume
-    cfg.verbose = args.verbose
-    cfg.dry_run = args.dry_run
-    cfg.cleanup = args.cleanup
-    cfg.calibrate = args.calibrate
-    cfg.clipiqa_threshold = args.clipiqa_threshold
-    # threshold stays None here; the orchestrator resolves it from the
-    # calibration table once tile_size is validated.
-
     # Logging
-    log_level = logging.DEBUG if cfg.verbose else logging.INFO
+    log_level = logging.DEBUG if args.verbose else logging.INFO
     handlers = [logging.StreamHandler(sys.stdout)]
     logging.basicConfig(
         level=log_level,
@@ -234,54 +272,68 @@ def main() -> int:
     # Validate tile size against the supported set
     from lucid.resources.icnet_calibration import (
         SUPPORTED_SIZES,
+        suggested_threshold,
     )
 
-    if cfg.tile_size not in SUPPORTED_SIZES:
+    if args.tile_size not in SUPPORTED_SIZES:
         logger.error(
             "--tile-size=%d is not in the supported set %s. "
             "Pick one of these or run `lucid-calibrate` to extend the range.",
-            cfg.tile_size,
+            args.tile_size,
             sorted(SUPPORTED_SIZES),
         )
         sys.exit(2)
 
     # Auto-adjust threshold per tile size from the calibration table.
-    from lucid.resources.icnet_calibration import suggested_threshold
-
-    if cfg.threshold is None:
-        cfg.threshold = suggested_threshold(cfg.tile_size)
+    threshold = args.threshold
+    if threshold is None:
+        # Junk floor (complexity selection belongs to --trim-bottom)
+        from lucid.pipeline import JUNK_FLOOR
+        threshold = min(suggested_threshold(args.tile_size), JUNK_FLOOR)
         logger.info(
-            "Auto-threshold for %dpx: %.3f (pass --threshold to override).",
-            cfg.tile_size,
-            cfg.threshold,
+            "Auto-threshold for %dpx: %.3f (junk floor; pass --threshold to override).",
+            args.tile_size,
+            threshold,
         )
+    gate_specs: list[tuple[str, float]] = []
+    for spec in args.iqa_gate:
+        try:
+            name, thr = spec.rsplit(":", 1)
+            gate_specs.append((name, float(thr)))
+        except ValueError:
+            parser.error(f"--iqa-gate expects METRIC:THRESHOLD, got: {spec}")
 
-    if cfg.dry_run:
+    if args.dry_run:
         logger.info("=== DRY RUN === No tiles will be written.")
 
     try:
         run_pipeline(
-            input_dir=cfg.input_dir,
-            output_dir=cfg.output_dir,
-            workspace=cfg.workspace,
+            input_dir=Path(resolved_input),
+            output_dir=Path(resolved_output),
+            workspace=Path(args.workspace) if args.workspace else None,
             model_path=args.icnet,
-            tile_size=cfg.tile_size,
-            threshold=cfg.threshold,
-            clipiqa_threshold=cfg.clipiqa_threshold,
-            dedupe_threshold=cfg.dedupe_threshold,
-            batch_size=cfg.batch_size,
-            workers=cfg.max_workers,
-            max_vram_gb=cfg.max_vram_gb,
-            multiscale=cfg.multiscale,
-            io_throttle_sec=cfg.io_throttle_ms,
-            strict=cfg.strict,
-            resume=cfg.resume,
+            tile_size=args.tile_size,
+        threshold=threshold,
+            clipiqa_threshold=args.clipiqa_threshold,
+            iqa_gates=gate_specs,
+            simple_names=args.simple_names,
+            seed_pool=args.seed_pool,
+            dedupe_threshold=args.dedupe_threshold,
+            trim_bottom=args.trim_bottom,
+            batch_size=args.batch,
+            workers=args.workers,
+            max_vram_gb=args.max_vram_gb,
+            multiscale=args.multiscale,
+            io_throttle_sec=args.io_throttle_ms / 1000.0,
+            strict=args.strict,
+            resume=args.resume,
             stage=args.stage,
-            dry_run=cfg.dry_run,
-            cleanup=cfg.cleanup,
+            dry_run=args.dry_run,
+            cleanup=args.cleanup,
+            calibrate=args.calibrate,
         )
     except Exception as exc:
-        logger.error("Pipeline failed: %s", exc, exc_info=cfg.verbose)
+        logger.error("Pipeline failed: %s", exc, exc_info=args.verbose)
         return 1
 
     logger.info("=== LUCID pipeline complete ===")

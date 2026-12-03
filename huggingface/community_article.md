@@ -1,6 +1,6 @@
 # LUCID: Fast Dataset Filtering for SISR Without Segmentation
 
-[Community Article](/blog/community) 
+[Community Article](/blog/community)
 
 ## Intro
 
@@ -11,11 +11,13 @@ While BHI combined HyperIQA and IC9600 for filtering, LUCID takes a different ph
 ## The Problem with IQA Metrics
 
 IQA (Image Quality Assessment) metrics like NIQE, HyperIQA, and BRISQUE are trained on human perception data. They prioritize:
+
 - Sharp edges
 - High contrast regions
 - Visually pleasing textures
 
 But SISR networks learn differently:
+
 - They optimize pixel-level losses (L1, MSE)
 - Respond to technical degradation artifacts
 - Don't "see" images like humans do
@@ -33,7 +35,7 @@ Previous approaches like [PSISRD](https://huggingface.co/datasets/Phips/PSISRD_v
 LUCID uses six signal-based metrics to detect degradations:
 
 | Metric | Detects | Threshold |
-|--------|---------|-----------|
+| -------- | --------- | ----------- |
 | **Blockiness** | JPEG 8×8 block artifacts | < 45 |
 | **Aliasing ratio** | Oversharpening halos | < 0.65 |
 | **Noise ratio** | High-frequency noise | < 0.65 |
@@ -53,10 +55,10 @@ This replaces human-centric metrics with a learned measure of what's useful for 
 
 ## DiverSEG Inspiration (Without Segmentation)
 
-LUCID draws inspiration from [DiverSEG](https://github.com/tinglyfeng/DiverSeg) but achieves similar results WITHOUT semantic segmentation:
+LUCID draws inspiration from [DiverSEG](https://github.com/gohtanii/DiverSeg-dataset) but achieves similar results WITHOUT semantic segmentation:
 
 | Aspect | DiverSEG | LUCID |
-|---|---|---|
+| --- | --- | --- |
 | Segmentation | Required | Not needed |
 | Processing time | Slow (~10–20×) | Fast |
 | Quality outcome | Baseline | Equivalent (validated) |
@@ -74,7 +76,7 @@ That's it! The ICNet model auto-downloads on first run. The pipeline runs all th
 
 ### Output Structure
 
-```
+```text
 /path/to/filtered_dataset/
 ├── tiles/              # Final filtered tiles (00001_dataset.png, ...)
 └── master_lineage.csv  # Provenance: each tile → source image
@@ -99,7 +101,7 @@ lucid-gui
 ## Key Differences from BHI
 
 | Aspect | BHI | LUCID |
-|---|---|---|
+| --- | --- | --- |
 | IQA metrics | HyperIQA + IC9600 | Signal metrics only |
 | Focus | Aesthetic quality | Technical cleanliness |
 | Multi-scale | No | Yes (optional `--multiscale`) |
@@ -111,6 +113,7 @@ lucid-gui
 ## Why Technical Cleanliness Matters
 
 Most online datasets have hidden issues:
+
 - **JPEG block boundaries** (every 8 pixels) — invisible but confuse SR
 - **Oversharpening halos** — false high-frequency content
 - **Compression noise** — degrades learning signals
@@ -141,7 +144,7 @@ A CC0-licensed subset of LUCID-filtered tiles is available on HuggingFace:
 **[`Phips/lucid_cc0`](https://huggingface.co/datasets/Phips/lucid_cc0)**
 
 | Property | Value |
-|----------|-------|
+| ---------- | ------- |
 | Tiles | 231,788 (512×512 PNG, ~32 GB) |
 | Sources | [PD12M](https://huggingface.co/datasets/Spawning/PD12M) (CC0, 88%) + [UHD-IQA](https://database.mmsp-kn.de/uhd-iqa-benchmark-database.html) (CC0, 12%) |
 | Complexity threshold | ≥ 0.6 |
@@ -176,7 +179,7 @@ All training configs and logs are included in the dataset repository.
 All configs are 99% identical (pure bicubic pipeline, Charbonnier loss, AdamW 2e-4, 800K iterations). Only `dataroot_gt` differs:
 
 | Config | Dataset | Tiles |
-|--------|---------|-------|
+| -------- | --------- | ------- |
 | `HAT_M_Probe_Diverseg.yml` | diverseg-ip | 526K |
 | `HAT_M_Probe_El_Co_050.yml` | elite-complex-050 | 342K |
 | `HAT_M_Probe_CC0_06.yml` | lucid_cc0 | 232K |
@@ -185,7 +188,7 @@ All configs are 99% identical (pure bicubic pipeline, Charbonnier loss, AdamW 2e
 
 TensorBoard `.tfevents` converted to human-readable PNG + CSV:
 
-```
+```text
 training_logs/
 ├── diverseg/          # {psnr,ssim,loss}.{png,csv}
 ├── elite_complex_050/ # {psnr,ssim,loss}.{png,csv}
@@ -204,7 +207,7 @@ The v1 dataset proved the concept, but at 231K tiles (32 GB) from PD12M + UHD-IQ
 v2 is designed around a progressive three-stage training strategy, each stage building on the previous:
 
 | Stage | Dataset | Resolution | Tiles | Purpose |
-|-------|---------|------------|-------|---------|
+| ------- | --------- | ------------ | ------- | --------- |
 | 1. Pretrain | `lucid-cc0-v2` | 256×256 | ~1.3M | Train from scratch on diverse, clean data |
 | 2. Finetune | `lucid-cc0-v2-hc` | 256×256 | ~271K | Focus on high-complexity tiles (≥ 0.85) |
 | 3. Finetune-finetune | `lucid-cc0-v2-hc-512` | 512×512 | — | High-resolution refinement, complexity ≥ 0.85 |
@@ -224,7 +227,7 @@ LR images are generated using bicubic downscaling that matches MATLAB's `imresiz
 All datasets are CC0-1.0 licensed (public domain) and available on HuggingFace:
 
 | Dataset | HuggingFace Link | Description |
-|---------|------------------|-------------|
+| --------- | ------------------ | ------------- |
 | `lucid-cc0-v2` | [Phips/lucid-cc0-v2](https://huggingface.co/datasets/Phips/lucid-cc0-v2) | Full v2 dataset (~1.3M tiles, 256×256) |
 | `lucid-cc0-v2-hc` | [Phips/lucid-cc0-v2-hc](https://huggingface.co/datasets/Phips/lucid-cc0-v2-hc) | High-complexity subset (~271K tiles, 256×256) |
 | `lucid-cc0-v2-hc-512` | [Phips/lucid-cc0-v2-hc-512](https://huggingface.co/datasets/Phips/lucid-cc0-v2-hc-512) | High-complexity 512×512 tiles |
