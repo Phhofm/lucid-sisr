@@ -205,7 +205,7 @@ LUCID = that insight as one fast command: technical cleanliness (artifact gates)
 | --- | --- |
 | CUDA out of memory | `--batch 4` or `--tile-size 256`, cap with `--max-vram-gb` |
 | Dedupe OOM / slow at scale | `pip install lucid-sisr[ann]` (HNSW) |
-| No GPU for my AMD/Intel card | ROCm torch wheel (AMD), `pip install lucid-sisr[xpu]` (Intel ARC), `pip install lucid-sisr[directml]` (Windows iGPU) |
+| No GPU for my AMD/Intel card | ROCm torch wheel (AMD), `pip install lucid-sisr[xpu]` (Intel ARC) |
 | CPU-only | Works; ~10× slower, batch auto-clamped to 1–4 |
 | `IQA gate … pyiqa is not installed` | `pip install -e ".[iqa]"` (default tier needs it) or run `--no-iqa` |
 | First run downloads models | One-time ~3 GB (ICNet is bundled; topiq/CLIP/NIQE/Q-ReAlign weights cached in `~/.cache`) |
