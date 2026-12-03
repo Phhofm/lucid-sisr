@@ -549,6 +549,66 @@ def _init_score_csv(scores_csv: Path, gate_names: list[str]) -> None:
         )
 
 
+def _empty_record() -> dict[str, list]:
+    return {"raw": [], "cal": [], "names": [], "paths": [], "passed": []}
+
+
+def _extend_record(dst: dict[str, list], rec: dict[str, list]) -> None:
+    for key in ("raw", "cal", "names", "paths", "passed"):
+        dst[key].extend(rec[key])
+
+
+def _infer_icnet_scores(
+    ctx: _ScoringContext, items: list[tuple[Path, "np.ndarray"]]
+) -> "tuple[np.ndarray | None, torch.Tensor | None]":
+    """Run the ICNet pass over a stacked batch. Returns
+    ``(scores, stacked)`` — the unnormalized stacked tensor is reused by
+    the perceptual gate cascade; ``(None, None)`` on failure."""
+    try:
+        batch_imgs = [rgb for _, rgb in items]
+        stacked = (
+            torch.stack([torch.from_numpy(img) for img in batch_imgs])
+            .to(ctx.device)
+            .permute(0, 3, 1, 2)
+        )
+        tensors = stacked.half() if ctx.use_half else stacked.float()
+        tensors = (tensors / 255.0 - ctx.mean) / ctx.std
+
+        with torch.no_grad():
+            return (
+                ctx.model(tensors)[0].flatten().cpu().float().numpy(),
+                stacked,
+            )
+    except Exception as exc:
+        logger.warning("Batch scoring failed: %s", exc)
+        return None, None
+
+
+def _write_tile_row(
+    writer_csv,
+    gate_names: list[str],
+    gate_scores: dict[str, list],
+    i: int,
+    t: Path,
+    source_image: Path | None,
+    sc_raw: float,
+    sc_cal: float,
+    outlier: bool,
+) -> None:
+    """Append one tile's score row to the ingest scores CSV."""
+    writer_csv.writerow(
+        [
+            t.name,
+            f"{sc_raw:.6f}",
+            f"{sc_cal:.6f}",
+            "1" if outlier else "0",
+            str(t),
+            str(source_image) if source_image else "",
+        ]
+        + [f"{gate_scores[g][i]:.6f}" for g in gate_names]
+    )
+
+
 def _score_batch(
     ctx: _ScoringContext,
     items: list[tuple[Path, "np.ndarray"]],  # noqa: F821
@@ -562,26 +622,12 @@ def _score_batch(
     """
     from ..resources.icnet_calibration import apply_calibration
 
-    record: dict[str, list] = {"raw": [], "cal": [], "names": [], "paths": [], "passed": []}
+    record = _empty_record()
     if not items:
         return 0, record
 
-    try:
-        batch_imgs = [rgb for _, rgb in items]
-        stacked = (
-            torch.stack([torch.from_numpy(img) for img in batch_imgs])
-            .to(ctx.device)
-            .permute(0, 3, 1, 2)
-        )
-        tensors = stacked.half() if ctx.use_half else stacked.float()
-        tensors = (tensors / 255.0 - ctx.mean) / ctx.std
-
-        with torch.no_grad():
-            scores = (
-                ctx.model(tensors)[0].flatten().cpu().float().numpy()
-            )
-    except Exception as exc:
-        logger.warning("Batch scoring failed: %s", exc)
+    scores, stacked = _infer_icnet_scores(ctx, items)
+    if scores is None or stacked is None:
         return 0, record
 
     # Perceptual tier: gates run in cascade order on granular-tile inputs;
@@ -612,16 +658,9 @@ def _score_batch(
                 if ctx.writer is not None:
                     ctx.writer.write(t.name, rgb_arr)
                 tiles_passed += 1
-            writer_csv.writerow(
-                [
-                    t.name,
-                    f"{sc_raw:.6f}",
-                    f"{sc_cal:.6f}",
-                    "1" if outlier else "0",
-                    str(t),
-                    str(source_image) if source_image else "",
-                ]
-                + [f"{gate_scores[g][i]:.6f}" for g in gate_names]
+            _write_tile_row(
+                writer_csv, gate_names, gate_scores, i, t,
+                source_image, sc_raw, sc_cal, outlier,
             )
             record["raw"].append(sc_raw)
             record["cal"].append(sc_cal)
@@ -646,10 +685,10 @@ def _score_staged_tiles(
 
     tile_paths = sorted(image_stage.glob("*.png"))
     if not tile_paths:
-        return 0, {"raw": [], "cal": [], "names": [], "paths": [], "passed": []}
+        return 0, _empty_record()
 
     tiles_passed_total = 0
-    record: dict[str, list] = {"raw": [], "cal": [], "names": [], "paths": [], "passed": []}
+    record = _empty_record()
     batch_size = ctx.batch_size
 
     with BufferedTileWriter(
@@ -660,11 +699,7 @@ def _score_staged_tiles(
             chunk = tile_paths[i : i + batch_size]
             tp, rec = _score_batch(ctx, _load_batch_items(chunk), scores_csv, source_image=source_image)
             tiles_passed_total += tp
-            record["raw"].extend(rec["raw"])
-            record["cal"].extend(rec["cal"])
-            record["names"].extend(rec["names"])
-            record["paths"].extend(rec["paths"])
-            record["passed"].extend(rec["passed"])
+            _extend_record(record, rec)
     ctx.writer = None
     return tiles_passed_total, record
 
