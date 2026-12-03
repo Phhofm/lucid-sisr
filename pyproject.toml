@@ -121,7 +121,8 @@ DEP001 = ["torch_directml"]
 exclude = ["scripts/ops"]
 
 [[tool.mypy.overrides]]
-# Third-party libs shipping no py.typed/stubs.
+# Third-party libs shipping no py.typed/stubs, or optional extras absent
+# from the CI env ([plot]/[ann]/[iqa] are opt-in; imports are guarded).
 module = [
     "tqdm",
     "tqdm.*",
@@ -133,6 +134,8 @@ module = [
     "pyiqa.*",
     "torchvision",
     "torchvision.*",
+    "matplotlib",
+    "matplotlib.*",
 ]
 ignore_missing_imports = true
 
