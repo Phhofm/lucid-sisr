@@ -2,11 +2,8 @@
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
-from lucid.core.hashing import _HAS_XXHASH, filter_exact_duplicates
-
-pytestmark = pytest.mark.skipif(not _HAS_XXHASH, reason="xxhash not installed")
+from lucid.core.hashing import filter_exact_duplicates
 
 
 def _tile(value: int, h: int = 16, w: int = 16) -> np.ndarray:

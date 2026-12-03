@@ -37,7 +37,6 @@ def _resample(arr: np.ndarray, new_w: int, new_h: int) -> np.ndarray:
 
 def _extract_scale_tiles(
     tile_img: "np.ndarray",
-    tag: str,
     name_base: str,
     tile_size: int,
     image_stage: Path,
@@ -63,11 +62,10 @@ def _extract_scale_tiles(
 
             # Tier 2.3: drop pixel-identical boundary tiles
             h_digest = tile_digest(tile)
-            if h_digest is not None:
-                if h_digest in seen_hashes:
-                    dup_dropped += 1
-                    continue
-                seen_hashes.add(h_digest)
+            if h_digest in seen_hashes:
+                dup_dropped += 1
+                continue
+            seen_hashes.add(h_digest)
 
             tile_name = f"{name_base}_t{y}_{x}.png"
             write_tile_checked(
@@ -110,15 +108,17 @@ def extract_tiles_to_staging(
     scale_stats: dict[str, tuple[int, int]] = {}
     for scale in scales:
         tag = f"s{int(scale * 100):03d}"
+        # Scales come from the literal set (1.0, 0.75, 0.5, 0.25); >= 1.0
+        # identifies the native-resolution pass without float == (S1244).
         tile_img = (
             img_np
-            if scale == 1.0
+            if scale >= 1.0
             else _resample(img_np, int(w * scale), int(h * scale))
         )
         name_base = f"{img_path.stem}_{tag}"
 
         seen, signal_passed, dup_dropped = _extract_scale_tiles(
-            tile_img, tag, name_base, tile_size, image_stage, seen_hashes
+            tile_img, name_base, tile_size, image_stage, seen_hashes
         )
         dup_count += dup_dropped
         total_passed += signal_passed

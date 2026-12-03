@@ -1,6 +1,7 @@
 """Unified pipeline orchestrator - runs all stages in sequence."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import shutil
@@ -132,42 +133,50 @@ def _cleanup_ingest_scratch(workspace: Path) -> None:
     )
 
 
+@dataclasses.dataclass
+class _StageParams:
+    """Shared stage configuration, mirroring the CLI options (run_pipeline
+    resolves it once and every stage helper reads from it)."""
+
+    input_dir: Path
+    tile_size: int
+    threshold: float
+    clipiqa_threshold: float
+    dedupe_threshold: float
+    batch_size: int
+    workers: int
+    multiscale: bool
+    io_throttle_sec: float
+    strict: bool
+    calibrate: bool
+    trim_bottom: int
+    iqa_gates: list[tuple[str, float]] | None
+    simple_names: bool
+    seed_pool: Path | None
+    model_path: Path
+
+
 def _run_ingest_stage(
     stats: dict[str, int],
     workspace: Path,
-    input_dir: Path,
-    tile_size: int,
-    threshold: float,
-    clipiqa_threshold: float,
-    dedupe_threshold: float,
-    batch_size: int,
-    workers: int,
-    multiscale: bool,
-    io_throttle_sec: float,
-    strict: bool,
-    resume: bool,
     dry_run: bool,
-    calibrate: bool,
-    trim_bottom: int,
-    iqa_gates: list[tuple[str, float]] | None,
-    simple_names: bool,
-    seed_pool: Path | None,
-    model_path: Path,
+    resume: bool,
+    p: _StageParams,
 ) -> None:
     """Ingest stage: signal filter + ICNet/IQA scoring into scored/."""
     # Filtering gates for this run; recorded per run so a later
     # --resume cannot silently mix two gate configurations.
     gate_config = {
-        "tile_size": tile_size,
-        "threshold": threshold,
-        "clipiqa_threshold": clipiqa_threshold,
-        "iqa_gates": iqa_gates,
-        "simple_names": simple_names,
-        "seed_pool": str(seed_pool) if seed_pool else None,
-        "dedupe_threshold": dedupe_threshold,
-        "trim_bottom": trim_bottom,
-        "multiscale": multiscale,
-        "calibrate": calibrate,
+        "tile_size": p.tile_size,
+        "threshold": p.threshold,
+        "clipiqa_threshold": p.clipiqa_threshold,
+        "iqa_gates": p.iqa_gates,
+        "simple_names": p.simple_names,
+        "seed_pool": str(p.seed_pool) if p.seed_pool else None,
+        "dedupe_threshold": p.dedupe_threshold,
+        "trim_bottom": p.trim_bottom,
+        "multiscale": p.multiscale,
+        "calibrate": p.calibrate,
     }
     state = PipelineState(workspace)
     state.connect()
@@ -178,20 +187,20 @@ def _run_ingest_stage(
         sources, scored, passed = filtering.run_ingest(
             state=state,
             workspace=workspace,
-            input_dir=input_dir,
-            tile_size=tile_size,
-            threshold=threshold,
-            clipiqa_threshold=clipiqa_threshold,
-            iqa_gates=iqa_gates,
-            model_path=model_path,
-            workers=workers,
-            batch_size=batch_size,
-            multiscale=multiscale,
+            input_dir=p.input_dir,
+            tile_size=p.tile_size,
+            threshold=p.threshold,
+            clipiqa_threshold=p.clipiqa_threshold,
+            iqa_gates=p.iqa_gates,
+            model_path=p.model_path,
+            workers=p.workers,
+            batch_size=p.batch_size,
+            multiscale=p.multiscale,
             resume=resume,
             dry_run=dry_run,
-            strict=strict,
-            calibrate=calibrate,
-            io_throttle_sec=io_throttle_sec,
+            strict=p.strict,
+            calibrate=p.calibrate,
+            io_throttle_sec=p.io_throttle_sec,
         )
         stats["sources_processed"] = sources
         stats["tiles_scored"] = scored
@@ -276,19 +285,8 @@ def _run_finalize_stage(
 
 def _write_run_manifest(
     output_dir: Path,
-    input_dir: Path,
-    tile_size: int,
-    threshold: float,
-    clipiqa_threshold: float,
-    dedupe_threshold: float,
-    trim_bottom: int,
-    multiscale: bool,
-    calibrate: bool,
-    strict: bool,
+    p: _StageParams,
     stage: str,
-    iqa_gates: list[tuple[str, float]] | None,
-    simple_names: bool,
-    seed_pool: Path | None,
     stats: dict[str, int],
 ) -> None:
     """Provenance manifest: the full gate configuration + counts next to
@@ -298,18 +296,18 @@ def _write_run_manifest(
     manifest = {
         "lucid_version": lucid.__version__,
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "input_dir": str(input_dir),
-        "tile_size": tile_size,
-        "threshold": threshold,
-        "clipiqa_threshold": clipiqa_threshold,
-        "iqa_gates": iqa_gates,
-        "simple_names": simple_names,
-        "seed_pool": str(seed_pool) if seed_pool else None,
-        "dedupe_threshold": dedupe_threshold,
-        "trim_bottom": trim_bottom,
-        "multiscale": multiscale,
-        "calibrate": calibrate,
-        "strict": strict,
+        "input_dir": str(p.input_dir),
+        "tile_size": p.tile_size,
+        "threshold": p.threshold,
+        "clipiqa_threshold": p.clipiqa_threshold,
+        "iqa_gates": p.iqa_gates,
+        "simple_names": p.simple_names,
+        "seed_pool": str(p.seed_pool) if p.seed_pool else None,
+        "dedupe_threshold": p.dedupe_threshold,
+        "trim_bottom": p.trim_bottom,
+        "multiscale": p.multiscale,
+        "calibrate": p.calibrate,
+        "strict": p.strict,
         "stage": stage,
         "stats": stats,
     }
@@ -420,17 +418,29 @@ def run_pipeline(
 
     # Run stages
     stages = ["ingest", "dedupe", "finalize"] if stage == "all" else [stage]
+    params = _StageParams(
+        input_dir=input_dir,
+        tile_size=tile_size,
+        threshold=threshold,
+        clipiqa_threshold=clipiqa_threshold,
+        dedupe_threshold=dedupe_threshold,
+        batch_size=batch_size,
+        workers=workers,
+        multiscale=multiscale,
+        io_throttle_sec=io_throttle_sec,
+        strict=strict,
+        calibrate=calibrate,
+        trim_bottom=trim_bottom,
+        iqa_gates=iqa_gates,
+        simple_names=simple_names,
+        seed_pool=seed_pool,
+        model_path=model_path,
+    )
 
     for stg in stages:
         logger.info("=== Starting stage: %s ===", stg.upper())
         if stg == "ingest":
-            _run_ingest_stage(
-                stats, workspace, input_dir, tile_size, threshold,
-                clipiqa_threshold, dedupe_threshold, batch_size, workers,
-                multiscale, io_throttle_sec, strict, resume, dry_run,
-                calibrate, trim_bottom, iqa_gates, simple_names,
-                seed_pool, model_path,
-            )
+            _run_ingest_stage(stats, workspace, dry_run, resume, params)
         elif stg == "dedupe":
             _run_dedupe_stage(
                 stats, workspace, dry_run, dedupe_threshold, batch_size,
@@ -454,11 +464,6 @@ def run_pipeline(
     logger.info("Unique tiles finalized: %d", stats["tiles_kept"])
 
     if not dry_run:
-        _write_run_manifest(
-            output_dir, input_dir, tile_size, threshold,
-            clipiqa_threshold, dedupe_threshold, trim_bottom, multiscale,
-            calibrate, strict, stage, iqa_gates, simple_names, seed_pool,
-            stats,
-        )
+        _write_run_manifest(output_dir, params, stage, stats)
 
     return stats

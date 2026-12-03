@@ -17,9 +17,10 @@ suppress:
   # False positive: the f-string interpolates only "?" placeholders built
   # with ",".join; all values are passed as a bound parameter list.
   - sqlalchemy-execute-raw-query@lucid/state.py
-  # Intentional: lucid.core's PEP 562 lazy-export resolves module names from
-  # a hardcoded internal map (_LAZY_EXPORTS), never from user input.
+  # Intentional: the PEP 562 lazy exports (lucid/__init__, lucid/core/__init__)
+  # resolve module names from hardcoded internal maps, never from user input.
   - non-literal-import@lucid/core/__init__.py
+  - non-literal-import@lucid/__init__.py
   # Ops policy: scripts/ops are one-off operational scripts (dataset
   # production runs, already committed and proven); they are excluded from
   # ruff/mypy/deptry for the same reason. sonarless has no path-exclude

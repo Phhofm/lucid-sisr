@@ -16,20 +16,13 @@ from __future__ import annotations
 import logging
 
 import numpy as np
+import xxhash
 
 logger = logging.getLogger(__name__)
 
-try:
-    import xxhash
-    _HAS_XXHASH = True
-except ImportError:  # pragma: no cover
-    _HAS_XXHASH = False
 
-
-def tile_digest(tile: np.ndarray) -> int | None:
-    """xxhash digest of a tile's raw bytes, or None when xxhash is missing."""
-    if not _HAS_XXHASH:
-        return None
+def tile_digest(tile: np.ndarray) -> int:
+    """xxhash digest of a tile's raw bytes."""
     return xxhash.xxh3_64(tile.tobytes()).intdigest()
 
 
@@ -47,10 +40,6 @@ def filter_exact_duplicates(
     """
     if not tiles:
         return [], []
-    if not _HAS_XXHASH:
-        # Defensive fallback: if xxhash is missing for some reason, skip
-        # the pre-filter entirely. ResNet18 dedupe will catch them later.
-        return list(tiles), list(range(len(tiles)))
 
     seen: set[int] = set()
     unique: list[np.ndarray] = []
