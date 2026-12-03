@@ -101,5 +101,34 @@ pillow = ["PIL"]
 "intel-extension-for-pytorch" = ["intel_extension_for_pytorch"]
 "torch-directml" = ["torch_directml"]
 
-[tool.deptry.known_first_party]
-"calibrate_icnet" = "In-tree script, intentionally sys.path-injected from lucid.calibrate"
+[tool.deptry]
+# scripts/ops are operational scripts (see [tool.ruff] exclude): their imports
+# (release_lib siblings, huggingface_hub, pyarrow, ...) are not package deps.
+extend_exclude = ["scripts/ops"]
+known_first_party = ["calibrate_icnet", "release_lib"]
+
+[tool.deptry.per_rule_ignores]
+# Declared intentionally: dev tooling lives in [dev], accelerator extras are
+# opt-in tiers, never imported directly by the package.
+DEP002 = ["pytest", "ruff", "intel-extension-for-pytorch"]
+
+[tool.mypy]
+# scripts/ops are operational scripts, held to the same relaxed standard as
+# ruff (see [tool.ruff] exclude). The release gate is `mypy lucid/` (CI).
+exclude = ["scripts/ops"]
+
+[[tool.mypy.overrides]]
+# Third-party libs shipping no py.typed/stubs.
+module = [
+    "tqdm",
+    "tqdm.*",
+    "psutil",
+    "psutil.*",
+    "hnswlib",
+    "hnswlib.*",
+    "pyiqa",
+    "pyiqa.*",
+    "torchvision",
+    "torchvision.*",
+]
+ignore_missing_imports = true

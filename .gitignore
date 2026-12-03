@@ -68,3 +68,4 @@ sonar.json
 
 # working context (gitignored)
 development.md
+polycheck-reports/
