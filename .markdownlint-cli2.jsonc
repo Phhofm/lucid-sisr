@@ -6,6 +6,7 @@
   "ignores": [
     "reports/**",
     "polycheck-reports/**",
+    "development.md",
     "venv/**",
     "node_modules/**"
   ]

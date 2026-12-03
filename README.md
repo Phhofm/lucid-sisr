@@ -27,8 +27,9 @@ pip install -e ".[iqa]"     # includes the default perceptual gates
 # After that one-time download, every run is fully offline — the pipeline
 # never contacts the network (only model caches on disk are read).
 
-# NVIDIA GPU (recommended):
-pip install torch --index-url https://download.pytorch.org/whl/cu121
+# NVIDIA GPU (recommended): the default `pip install torch` from PyPI ships
+# with CUDA support on Linux. For a specific CUDA toolkit version instead:
+# pip install torch --index-url https://download.pytorch.org/whl/cu130
 
 # Light install (signal gates only, then run with --no-iqa): pip install -e .
 # Large datasets (>200k unique tiles, optional): pip install lucid-sisr[ann]

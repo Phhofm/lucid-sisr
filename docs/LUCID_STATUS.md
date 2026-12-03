@@ -1,6 +1,6 @@
 # LUCID — project status & operational context
 
-**Last updated:** 2026-11-10 (v2 published; refactoring done; handoff below)
+**Last updated:** 2026-12-02 (v3.6.0 release polish done; merge handoff below)
 **Purpose:** survive conversation loss. Everything needed to resume lives here.
 
 ---
@@ -10,12 +10,17 @@
 Building a filtered SISR ground-truth dataset family from CC0 sources, using the
 LUCID pipeline in this repo.
 
+- **Release state (v3.6.0, on `dev`, ready to merge):** polycheck deep scan triaged
+  from 2500+ findings to zero CRITICAL/HIGH (rest fixed or documented-accepted in
+  `.polycheck.yml` + `development.md`); CI runs ruff + `mypy lucid/` + pytest with
+  pinned tool versions and SHA-pinned actions; 104 tests green; version unified
+  to 3.6.0 with consistency tests.
 - **Published (private HF repos):**
   - `Phips/lucid-pd12m-512` — v1: 172,588 training tiles + x2/x4 LR + score sheet
   - `Phips/lucid-pd12m-512-v2` — v2: 171,176 PD12M tiles (source-disjoint, deduped
     against v1) + ~1,888 UHD-IQA training tiles + x2/x4 + scores.csv (domain column)
   - `Phips/lucid-val-512` — 136 whole-scene validation tiles (UHD-IQA, source-disjoint)
-    - x2/x4 + val_scores.csv
+    with x2/x4 + val_scores.csv
 - **Ready to ingest:** Wikimedia Commons "Quality images" CC0/PD URL list —
   **11,453 URLs** at `/media/phhofm/SSD/commons_pd/commons_pd_urls.csv`
   (8,213 CC0 + 3,240 PD; 10,407 with width ≥ 2048 px) — see §10.
@@ -37,10 +42,13 @@ LUCID pipeline in this repo.
   - scores.csv with `domain` column + README)
 - Completion marker: `/media/phhofm/SSD/lucid_v2_final/MERGE_DONE`
 
-**Handoff:** the next conversation should (a) run polycheck onboarding/polish
-on this repo (user's plan), (b) merge dev → main, (c) optionally ingest the
-Commons CC0/PD list (§10), (d) flip the HF repos public. All context in this
-file + `development.md` (gitignored working copy).
+**Handoff (updated 2026-12-02):** release polish is DONE (see §1). Remaining:
+(a) push `dev`, watch CI go green, (b) merge `dev` → `main` and push, (c) set a
+polycheck baseline (`polycheck baseline .`) so future scans judge only new
+findings, (d) flip the HF repos public (`lucid-pd12m-512`, `lucid-pd12m-512-v2`,
+`lucid-val-512`) and re-run lychee (the 2 remaining 401s are those private
+repos), (e) optionally ingest the Commons CC0/PD list (§10). Triage verdicts
+and accepted findings live in `.polycheck.yml` + `development.md`.
 
 ---
 
