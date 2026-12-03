@@ -33,6 +33,231 @@ logger = logging.getLogger(__name__)
 __all__ = ["run_ingest", "_score_batch", "_ScoringContext", "build_gate_list"]
 
 
+class _IngestAccumulators:
+    """Streaming accumulators feeding the Tier 3.x post-run artifacts."""
+
+    __slots__ = ("raw", "cal", "names", "paths", "scale_stats",
+                 "sources_processed", "tiles_passed")
+
+    def __init__(self) -> None:
+        self.raw: list[float] = []
+        self.cal: list[float] = []
+        self.names: list[str] = []
+        self.paths: list[str] = []
+        # Per-scale tags seen -> [seen, signal_passed, icnet_passed]
+        self.scale_stats: dict[str, list[int]] = {}
+        self.sources_processed = 0
+        self.tiles_passed = 0
+
+    def extend_records(self, rec: dict[str, list]) -> None:
+        self.raw.extend(rec["raw"])
+        self.cal.extend(rec["cal"])
+        self.names.extend(rec["names"])
+        self.paths.extend(rec["paths"])
+
+    def count_scale_result(self, tag: str, ok: bool) -> None:
+        self.scale_stats.setdefault(tag, [0, 0, 0])[2] += int(ok)
+
+
+def _warn_on_jpeg_sources(all_images: list[Path]) -> None:
+    """Tier 2.4: warn if a large fraction of the source is lossy JPEG. SISR
+    models reproduce whatever is in the GT, so JPEG artifacts become
+    part of the training distribution. Recommend lossless source."""
+    if not all_images:
+        return
+    jpg_count = sum(
+        1 for p in all_images if p.suffix.lower() in {".jpg", ".jpeg"}
+    )
+    jpg_frac = jpg_count / len(all_images)
+    if jpg_frac > 0.5:
+        logger.warning(
+            "%.0f%% of input (%d/%d) is JPEG. SISR GT works best with "
+            "lossless source (PNG/TIFF); JPEG compression artifacts will "
+            "be learned by the model. Re-export from RAW/PNG if possible.",
+            jpg_frac * 100,
+            jpg_count,
+            len(all_images),
+        )
+
+
+def _collect_sources(
+    state: PipelineState, all_images: list[Path], resume: bool
+) -> list[Path]:
+    """Register sources with the state DB (or filter for --resume)."""
+    if resume:
+        return state.get_pending_sources(all_images)
+    for img in all_images:
+        state.register_source(img)
+    return all_images
+
+
+def _split_flat_sources(
+    sources_to_do: list[Path], tile_size: int
+) -> tuple[list[Path], list[Path]]:
+    """Tile-sized inputs skip staging entirely: their (0,0) tile IS the
+    image, so they score in cross-image batches instead of one GPU
+    roundtrip per image (a folder of 100k pre-tiled inputs crawled at
+    ~17 tiles/s on the per-image path)."""
+    flat_sources = [p for p in sources_to_do if is_single_tile(p, tile_size)]
+    pool_sources = [p for p in sources_to_do
+                    if p not in set(flat_sources)]
+    return flat_sources, pool_sources
+
+
+def _score_flat_sources(
+    state: PipelineState,
+    flat_sources: list[Path],
+    chunk_size: int,
+    model_ctx: _ScoringContext,
+    scored_dir: Path,
+    scores_csv: Path,
+    tile_size: int,
+    acc: _IngestAccumulators,
+) -> None:
+    """Batch-score tile-sized inputs directly, no per-image staging."""
+    for i in range(0, len(flat_sources), max(1, chunk_size)):
+        chunk = flat_sources[i : i + chunk_size]
+        items = []
+        for src in chunk:
+            rgb = load_image_as_rgb(src)
+            if rgb is None:
+                state.mark_source_status(src, "failed", "unreadable")
+                acc.sources_processed += 1
+                continue
+            items.append((src, rgb[:tile_size, :tile_size]))
+        if not items:
+            continue
+        with BufferedTileWriter(
+            scored_dir, throttle_sec=model_ctx.io_throttle, buffer_size=64
+        ) as writer:
+            model_ctx.writer = writer
+            tp, rec = _score_batch(model_ctx, items, scores_csv, source_image=None)
+        acc.tiles_passed += tp
+        acc.extend_records(rec)
+        for name, ok in zip(rec["names"], rec["passed"]):
+            acc.count_scale_result("s100", ok)
+        passed_now = {Path(x).name for x, ok in zip(rec["paths"], rec["passed"]) if ok}
+        for p in chunk:
+            state.mark_source_status(
+                p, "scored" if p.name in passed_now else "skipped")
+            acc.sources_processed += 1
+
+
+def _process_staged_sources(
+    state: PipelineState,
+    sources_to_do: list[Path],
+    stage_dir: Path,
+    scored_dir: Path,
+    scores_csv: Path,
+    tile_size: int,
+    multiscale: bool,
+    strict: bool,
+    workers: int,
+    model_ctx: _ScoringContext,
+    acc: _IngestAccumulators,
+) -> None:
+    """Extract + score one image at a time via a worker pool.
+
+    Phase 1+2 fused: extract one image, score it, delete staging, repeat.
+    This is Pass 2.1 (per-image streaming) + Pass 2.2 (no global raw_tiles).
+    """
+    # ProcessPoolExecutor bypasses the GIL so signal-metric work
+    # (numpy ops on 512x512x3 arrays) actually parallelizes across cores.
+    with ProcessPoolExecutor(max_workers=max(1, workers)) as executor:
+        future_to_img = {
+            executor.submit(
+                extract_tiles_to_staging,
+                img_path,
+                tile_size,
+                stage_dir,
+                multiscale,
+                strict,
+            ): img_path
+            for img_path in sources_to_do
+        }
+        for future in tqdm(
+            as_completed(future_to_img),
+            total=len(future_to_img),
+            desc="Extracting tiles",
+        ):
+            img_path = future_to_img[future]
+            try:
+                image_stage, num_passed, err, per_scale = future.result()
+            except RuntimeError:
+                raise
+            except Exception as exc:
+                if "disk full" in str(exc).lower():
+                    raise RuntimeError(
+                        f"{exc} The run cannot continue; fix the drive "
+                        f"and re-run with --resume."
+                    ) from exc
+                if strict:
+                    raise RuntimeError(
+                        f"--strict: aborting due to worker error on {img_path}: {exc}"
+                    ) from exc
+                logger.warning("Worker failed on %s: %s", img_path, exc)
+                state.mark_source_status(img_path, "failed", str(exc))
+                acc.sources_processed += 1
+                continue
+
+            # Aggregate per-scale tile statistics (both on failures
+            # with partial stats and on success).
+            for tag, (seen, passed) in per_scale.items():
+                _acc = acc.scale_stats.setdefault(tag, [0, 0, 0])
+                _acc[0] += seen
+                _acc[1] += passed
+
+            if err:
+                if strict:
+                    raise RuntimeError(
+                        f"--strict: aborting due to error on {img_path}: {err}"
+                    )
+                state.mark_source_status(img_path, "failed", err)
+                acc.sources_processed += 1
+                if image_stage and image_stage.exists():
+                    shutil.rmtree(image_stage, ignore_errors=True)
+                continue
+
+            # Tier 3.6: per-image pass-rate warning
+            if num_passed == 0:
+                logger.warning(
+                    "0 tiles passed signal filter for %s "
+                    "(image may be too small for --tile-size, all-blur, "
+                    "or all-sky)",
+                    img_path.name,
+                )
+
+            # Score this image's tiles immediately, then drop the staging dir.
+            tiles_scored_this = 0
+            if image_stage and num_passed > 0:
+                tiles_scored_this, batch_records = _score_staged_tiles(
+                    model_ctx,
+                    image_stage,
+                    scored_dir,
+                    scores_csv,
+                    source_image=img_path,
+                )
+                acc.extend_records(batch_records)
+                acc.tiles_passed += tiles_scored_this
+                for name, ok in zip(batch_records["names"], batch_records["passed"]):
+                    m = re.search(r"_s(\d{3})_t", name)
+                    if m is None:
+                        logger.warning("Tile name %r lacks scale tag; skipped in per-scale stats", name)
+                        continue
+                    acc.count_scale_result(f"s{m.group(1)}", ok)
+
+            # Cleanup: drop this image's staging subfolder so peak disk
+            # is bounded to one image's tiles.
+            if image_stage and image_stage.exists():
+                shutil.rmtree(image_stage, ignore_errors=True)
+
+            state.mark_source_status(
+                img_path,
+                "scored" if tiles_scored_this > 0 else "skipped",
+            )
+            acc.sources_processed += 1
+
+
 def run_ingest(
     state: PipelineState,
     workspace: Path,
@@ -101,31 +326,9 @@ def run_ingest(
 
     valid_exts = {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"}
     all_images = [p for p in input_dir.rglob("*") if p.suffix.lower() in valid_exts]
+    _warn_on_jpeg_sources(all_images)
 
-    # Tier 2.4: warn if a large fraction of the source is lossy JPEG. SISR
-    # models reproduce whatever is in the GT, so JPEG artifacts become
-    # part of the training distribution. Recommend lossless source.
-    if all_images:
-        jpg_count = sum(
-            1 for p in all_images if p.suffix.lower() in {".jpg", ".jpeg"}
-        )
-        jpg_frac = jpg_count / len(all_images)
-        if jpg_frac > 0.5:
-            logger.warning(
-                "%.0f%% of input (%d/%d) is JPEG. SISR GT works best with "
-                "lossless source (PNG/TIFF); JPEG compression artifacts will "
-                "be learned by the model. Re-export from RAW/PNG if possible.",
-                jpg_frac * 100,
-                jpg_count,
-                len(all_images),
-            )
-
-    if resume:
-        sources_to_do = state.get_pending_sources(all_images)
-    else:
-        for img in all_images:
-            state.register_source(img)
-        sources_to_do = all_images
+    sources_to_do = _collect_sources(state, all_images, resume)
 
     logger.info("Ingesting %d source images (signal filter)...", len(sources_to_do))
 
@@ -146,180 +349,41 @@ def run_ingest(
     # Populated incrementally across the streaming loop.
     if not dry_run:
         _init_score_csv(scores_csv, [g[0] for g in build_gate_list(iqa_gates, clipiqa_threshold)])
-    all_raw: list[float] = []
-    all_cal: list[float] = []
-    all_names: list[str] = []
-    all_paths: list[str] = []
-    # Per-scale tags seen -> [seen, signal_passed, icnet_passed]
-    scale_stats: dict[str, list[int]] = {}
+    acc = _IngestAccumulators()
 
-    # Phase 1+2 fused: extract one image, score it, delete staging, repeat.
-    # This is Pass 2.1 (per-image streaming) + Pass 2.2 (no global raw_tiles).
-    sources_processed = 0
-    tiles_passed_total = 0
     if not dry_run:
-        # Tile-sized inputs skip staging entirely: their (0,0) tile IS the
-        # image, so they score in cross-image batches instead of one GPU
-        # roundtrip per image (a folder of 100k pre-tiled inputs crawled at
-        # ~17 tiles/s on the per-image path).
-        flat_sources = [p for p in sources_to_do if is_single_tile(p, tile_size)]
-        pool_sources = [p for p in sources_to_do
-                        if p not in set(flat_sources)]
-        for i in range(0, len(flat_sources), max(1, effective_batch_size)):
-            chunk = flat_sources[i : i + effective_batch_size]
-            items = []
-            for src in chunk:
-                rgb = load_image_as_rgb(src)
-                if rgb is None:
-                    state.mark_source_status(src, "failed", "unreadable")
-                    sources_processed += 1
-                    continue
-                items.append((src, rgb[:tile_size, :tile_size]))
-            if not items:
-                continue
-            assert model_ctx is not None
-            with BufferedTileWriter(
-                scored_dir, throttle_sec=model_ctx.io_throttle, buffer_size=64
-            ) as writer:
-                model_ctx.writer = writer
-                tp, rec = _score_batch(model_ctx, items, scores_csv, source_image=None)
-            tiles_passed_total += tp
-            all_raw.extend(rec["raw"])
-            all_cal.extend(rec["cal"])
-            all_names.extend(rec["names"])
-            all_paths.extend(rec["paths"])
-            for name, ok in zip(rec["names"], rec["passed"]):
-                scale_stats.setdefault("s100", [0, 0, 0])[2] += int(ok)
-            passed_now = {Path(x).name for x, ok in zip(rec["paths"], rec["passed"]) if ok}
-            for p in chunk:
-                state.mark_source_status(
-                    p, "scored" if p.name in passed_now else "skipped")
-                sources_processed += 1
-        sources_to_do = pool_sources
+        assert model_ctx is not None
+        flat_sources, pool_sources = _split_flat_sources(sources_to_do, tile_size)
+        _score_flat_sources(
+            state, flat_sources, effective_batch_size, model_ctx,
+            scored_dir, scores_csv, tile_size, acc,
+        )
         logger.info(
             "Flat single-tile inputs: %d (batch-scored); multi-tile sources: %d",
             len(flat_sources), len(pool_sources),
         )
-
-        # ProcessPoolExecutor bypasses the GIL so signal-metric work
-        # (numpy ops on 512x512x3 arrays) actually parallelizes across cores.
-        with ProcessPoolExecutor(max_workers=max(1, workers)) as executor:
-            future_to_img = {
-                executor.submit(
-                    extract_tiles_to_staging,
-                    img_path,
-                    tile_size,
-                    stage_dir,
-                    multiscale,
-                    strict,
-                ): img_path
-                for img_path in sources_to_do
-            }
-            for future in tqdm(
-                as_completed(future_to_img),
-                total=len(future_to_img),
-                desc="Extracting tiles",
-            ):
-                img_path = future_to_img[future]
-                try:
-                    image_stage, num_passed, err, per_scale = future.result()
-                except RuntimeError:
-                    raise
-                except Exception as exc:
-                    if "disk full" in str(exc).lower():
-                        raise RuntimeError(
-                            f"{exc} The run cannot continue; fix the drive "
-                            f"and re-run with --resume."
-                        ) from exc
-                    if strict:
-                        raise RuntimeError(
-                            f"--strict: aborting due to worker error on {img_path}: {exc}"
-                        ) from exc
-                    logger.warning("Worker failed on %s: %s", img_path, exc)
-                    state.mark_source_status(img_path, "failed", str(exc))
-                    sources_processed += 1
-                    continue
-
-                # Aggregate per-scale tile statistics (both on failures
-                # with partial stats and on success).
-                for tag, (seen, passed) in per_scale.items():
-                    _acc = scale_stats.setdefault(tag, [0, 0, 0])
-                    _acc[0] += seen
-                    _acc[1] += passed
-
-                if err:
-                    if strict:
-                        raise RuntimeError(
-                            f"--strict: aborting due to error on {img_path}: {err}"
-                        )
-                    state.mark_source_status(img_path, "failed", err)
-                    sources_processed += 1
-                    if image_stage and image_stage.exists():
-                        shutil.rmtree(image_stage, ignore_errors=True)
-                    continue
-
-                # Tier 3.6: per-image pass-rate warning
-                if num_passed == 0:
-                    logger.warning(
-                        "0 tiles passed signal filter for %s "
-                        "(image may be too small for --tile-size, all-blur, "
-                        "or all-sky)",
-                        img_path.name,
-                    )
-
-                # Score this image's tiles immediately, then drop the staging dir.
-                tiles_scored_this = 0
-                if image_stage and num_passed > 0:
-                    assert model_ctx is not None, "scoring context missing in non-dry-run path"
-                    tiles_scored_this, batch_records = _score_staged_tiles(
-                        model_ctx,
-                        image_stage,
-                        scored_dir,
-                        scores_csv,
-                        source_image=img_path,
-                    )
-                    all_raw.extend(batch_records["raw"])
-                    all_cal.extend(batch_records["cal"])
-                    all_names.extend(batch_records["names"])
-                    all_paths.extend(batch_records["paths"])
-                    tiles_passed_total += tiles_scored_this
-                    for name, ok in zip(batch_records["names"], batch_records["passed"]):
-                        m = re.search(r"_s(\d{3})_t", name)
-                        if m is None:
-                            logger.warning("Tile name %r lacks scale tag; skipped in per-scale stats", name)
-                            continue
-                        scale_stats.setdefault(f"s{m.group(1)}", [0, 0, 0])[2] += int(ok)
-
-                # Cleanup: drop this image's staging subfolder so peak disk
-                # is bounded to one image's tiles.
-                if image_stage and image_stage.exists():
-                    shutil.rmtree(image_stage, ignore_errors=True)
-
-                state.mark_source_status(
-                    img_path,
-                    "scored" if tiles_scored_this > 0 else "skipped",
-                )
-                sources_processed += 1
+        _process_staged_sources(
+            state, pool_sources, stage_dir, scored_dir, scores_csv,
+            tile_size, multiscale, strict, workers, model_ctx, acc,
+        )
     else:
         # Dry-run: still walk the source list to count, no real work
-        sources_processed = len(sources_to_do)
-
-    tiles_passed = tiles_passed_total
+        acc.sources_processed = len(sources_to_do)
 
     # Tier 3.1 / 3.3 / 3.5: post-run artifacts.
-    if all_raw and not dry_run:
+    if acc.raw and not dry_run:
         _write_score_artifacts(
             scores_csv=scores_csv,
             scored_dir=scored_dir,
-            raw=all_raw,
-            cal=all_cal,
-            names=all_names,
-            paths=all_paths,
+            raw=acc.raw,
+            cal=acc.cal,
+            names=acc.names,
+            paths=acc.paths,
             tile_size=tile_size,
             threshold=threshold,
             calibrate=calibrate,
             clipiqa_threshold=clipiqa_threshold,
-            scale_stats=scale_stats,
+            scale_stats=acc.scale_stats,
             gate_specs=build_gate_list(iqa_gates, clipiqa_threshold),
         )
 
@@ -331,10 +395,10 @@ def run_ingest(
             pass
 
     if clipiqa_threshold > 0:
-        logger.info("ICNet + CLIP-IQA scoring complete: %d/%d tiles passed (clipiqa >= %.2f)", tiles_passed, len(all_raw), clipiqa_threshold)
+        logger.info("ICNet + CLIP-IQA scoring complete: %d/%d tiles passed (clipiqa >= %.2f)", acc.tiles_passed, len(acc.raw), clipiqa_threshold)
     else:
-        logger.info("ICNet scoring complete: %d/%d tiles passed.", tiles_passed, len(all_raw))
-    return sources_processed, len(all_raw), tiles_passed
+        logger.info("ICNet scoring complete: %d/%d tiles passed.", acc.tiles_passed, len(acc.raw))
+    return acc.sources_processed, len(acc.raw), acc.tiles_passed
 
 
 class _ScoringContext:
