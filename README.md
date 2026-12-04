@@ -221,8 +221,43 @@ LUCID = that insight as one fast command: technical cleanliness (artifact gates)
 
 ## 10. Built with LUCID
 
+The dataset family is designed as a **training ladder**. Stages are
+source-disjoint, and every generation is deduplicated against its
+predecessor (seeded with the previous release's embeddings), so a network
+trained stage-by-stage sees strictly more unique content than any single
+stage could provide — that is how the family keeps even large transformers
+from under-saturating. Pretrain broad and clean, then finetune progressively
+on curated domains:
+
+```text
+pretrain (from scratch)   lucid-cc0-v3-512     621K tiles · PxHere · recalibrated gates
+        ↓ finetune
+finetune                  lucid-pd12m-512      173K tiles · PD12M
+        ↓ finetune
+finetune-finetune         lucid-pd12m-512-v2   173K tiles · PD12M (source-disjoint) + UHD-IQA
+        ↓ checkpoint selection
+validation                lucid-val-512        136 whole-scene tiles (+ external Urban100/B100)
+```
+
+Each finetune stage loads the previous stage's checkpoint (`pretrain_network_g`
+in [traiNNer-redux](https://github.com/the-database/traiNNer-redux)), drops the
+learning rate, checkpoints on the val split, and reports final numbers on the
+external benchmarks.
+
+The CC0 family also ships a self-contained ladder at increasing selectivity:
+[`lucid-cc0-v2`](https://huggingface.co/datasets/Phips/lucid-cc0-v2)
+(256px pretrain, 1.17M tiles) →
+[`lucid-cc0-v2-hc`](https://huggingface.co/datasets/Phips/lucid-cc0-v2-hc)
+(high-complexity subset) →
+[`lucid-cc0-v2-hc-512`](https://huggingface.co/datasets/Phips/lucid-cc0-v2-hc-512)
+(512px final polish).
+
 | Dataset | What | Size |
 | --- | --- | --- |
+| [lucid-cc0-v3-512](https://huggingface.co/datasets/Phips/lucid-cc0-v3-512) | artifact-verified 512px training + held-out val split (LUCID 3.3.0 rebuild) | 621K train / 4.8K val |
+| [lucid-cc0-v2](https://huggingface.co/datasets/Phips/lucid-cc0-v2) | 256px pretrain corpus | 1.17M tiles |
+| [lucid-cc0-v2-hc](https://huggingface.co/datasets/Phips/lucid-cc0-v2-hc) | high-complexity 256px finetune subset | 193K tiles |
+| [lucid-cc0-v2-hc-512](https://huggingface.co/datasets/Phips/lucid-cc0-v2-hc-512) | 512px high-complexity final-polish stage | 101K tiles |
 | [lucid-pd12m-512](https://huggingface.co/datasets/Phips/lucid-pd12m-512) | training GT + x2/x4 LR + score sheet | 172,588 tiles |
 | [lucid-pd12m-512-v2](https://huggingface.co/datasets/Phips/lucid-pd12m-512-v2) | second source-disjoint training set (+UHD-IQA domain) | ~173k tiles |
 | [lucid-val-512](https://huggingface.co/datasets/Phips/lucid-val-512) | 136 whole-scene validation tiles, source-disjoint | 136 |
