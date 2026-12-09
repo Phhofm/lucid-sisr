@@ -128,6 +128,17 @@ lucid-calibrate-gates /path/to/reference_images
 lucid-calibrate       --input /path/to/reference_images   # tile-size score calibration
 ```
 
+**Too few tiles survive?** The gates are calibrated on one curated reference
+(PSISRD val125) — they are deliberately strict, and they do not transfer to
+every domain untouched. Measured example: on a pxhere-domain validation set,
+0 of 125 curated tiles passed the default `topiq_nr ≥ 0.665` bar. If your
+run rejects almost everything, don't lower thresholds by trial and error —
+calibrate: run `lucid-calibrate-gates` on ~100 representative images of YOUR
+target data, paste the suggested values into `THRESHOLDS` in
+`lucid/core/metrics.py` (or override single gates per run with
+`--iqa-gate metric:threshold`), or run `--no-iqa` for signal-gates-only
+filtering.
+
 ---
 
 ## 5. Verify a run
@@ -211,6 +222,7 @@ LUCID = that insight as one fast command: technical cleanliness (artifact gates)
 | `IQA gate … pyiqa is not installed` | `pip install -e ".[iqa]"` (default tier needs it) or run `--no-iqa` |
 | First run downloads models | One-time ~3 GB (ICNet is bundled; topiq/CLIP/NIQE/Q-ReAlign weights cached in `~/.cache`) |
 | Resume complains about changed gates | Intentional: never mix two gate configs in one dataset. Fresh run: drop `--resume` / delete workspace |
+| Very few tiles survive the gates | Gates are calibrated on one reference (PSISRD val125) and don't transfer blindly — recalibrate on ~100 of YOUR images: `lucid-calibrate-gates <folder>` (see §4) |
 | `--tile-size` rejected | 128/256/512/1024 only; add sizes via `lucid-calibrate --input <folder>` |
 | `lucid-gui` crashes | Needs tkinter: `sudo apt install python3-tk` |
 | No images found | Extensions: png/jpg/jpeg/webp/tif/tiff (case-insensitive) |
@@ -221,8 +233,42 @@ LUCID = that insight as one fast command: technical cleanliness (artifact gates)
 
 ## 10. Built with LUCID
 
+The dataset family is designed as a **training ladder**. Stages are
+source-disjoint, and every generation is deduplicated against its
+predecessor (seeded with the previous release's embeddings), so a network
+trained stage-by-stage sees strictly more unique content than any single
+stage could provide — that is how the family keeps even large transformers
+from under-saturating. Pretrain broad and clean, then finetune progressively
+on curated domains:
+
+```mermaid
+flowchart LR
+    A["SISR network<br/>random init"] --> B["Stage 0 · Pretrain from scratch<br/><b>lucid-cc0-v3-512</b><br/>621K tiles · PxHere · CC0"]
+    B -- checkpoint --> C["Stage 1 · Finetune<br/><b>lucid-pd12m-512</b><br/>173K tiles · PD12M · CDLA-2.0"]
+    C -- checkpoint --> D["Stage 2 · Finetune-finetune<br/><b>lucid-pd12m-512-v2</b><br/>173K tiles · PD12M + UHD-IQA"]
+    D --> E["final model"]
+    D -. checkpoint selection .-> F["lucid-val-512<br/>headline: Urban100 / B100 / BHI100"]
+```
+
+Each finetune stage loads the previous stage's checkpoint (`pretrain_network_g`
+in [traiNNer-redux](https://github.com/the-database/traiNNer-redux)), drops the
+learning rate, checkpoints on the val split, and reports final numbers on the
+external benchmarks.
+
+The CC0 family also ships a self-contained ladder at increasing selectivity:
+[`lucid-cc0-v2`](https://huggingface.co/datasets/Phips/lucid-cc0-v2)
+(256px pretrain, 1.17M tiles) →
+[`lucid-cc0-v2-hc`](https://huggingface.co/datasets/Phips/lucid-cc0-v2-hc)
+(high-complexity subset) →
+[`lucid-cc0-v2-hc-512`](https://huggingface.co/datasets/Phips/lucid-cc0-v2-hc-512)
+(512px final polish).
+
 | Dataset | What | Size |
 | --- | --- | --- |
+| [lucid-cc0-v3-512](https://huggingface.co/datasets/Phips/lucid-cc0-v3-512) | artifact-verified 512px training + held-out val split (LUCID 3.3.0 rebuild) | 621K train / 4.8K val |
+| [lucid-cc0-v2](https://huggingface.co/datasets/Phips/lucid-cc0-v2) | 256px pretrain corpus | 1.17M tiles |
+| [lucid-cc0-v2-hc](https://huggingface.co/datasets/Phips/lucid-cc0-v2-hc) | high-complexity 256px finetune subset | 193K tiles |
+| [lucid-cc0-v2-hc-512](https://huggingface.co/datasets/Phips/lucid-cc0-v2-hc-512) | 512px high-complexity final-polish stage | 101K tiles |
 | [lucid-pd12m-512](https://huggingface.co/datasets/Phips/lucid-pd12m-512) | training GT + x2/x4 LR + score sheet | 172,588 tiles |
 | [lucid-pd12m-512-v2](https://huggingface.co/datasets/Phips/lucid-pd12m-512-v2) | second source-disjoint training set (+UHD-IQA domain) | ~173k tiles |
 | [lucid-val-512](https://huggingface.co/datasets/Phips/lucid-val-512) | 136 whole-scene validation tiles, source-disjoint | 136 |

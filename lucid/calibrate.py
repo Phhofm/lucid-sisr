@@ -54,7 +54,8 @@ def main() -> int:
     argv = _resolve_argv(sys.argv[1:], repo_root)
 
     sys.path.insert(0, str(scripts_dir))
-    from calibrate_icnet import main as _main  # type: ignore[import-not-found]  # sibling script, not a package module
+    # Sibling script, not a package module.
+    from calibrate_icnet import main as _main  # type: ignore[import-not-found]
 
     # Push our resolved argv into the script's argparse
     old_argv = sys.argv
