@@ -229,14 +229,13 @@ stage could provide — that is how the family keeps even large transformers
 from under-saturating. Pretrain broad and clean, then finetune progressively
 on curated domains:
 
-```text
-pretrain (from scratch)   lucid-cc0-v3-512     621K tiles · PxHere · recalibrated gates
-        ↓ finetune
-finetune                  lucid-pd12m-512      173K tiles · PD12M
-        ↓ finetune
-finetune-finetune         lucid-pd12m-512-v2   173K tiles · PD12M (source-disjoint) + UHD-IQA
-        ↓ checkpoint selection
-validation                lucid-val-512        136 whole-scene tiles (+ external Urban100/B100)
+```mermaid
+flowchart LR
+    A["SISR network<br/>random init"] --> B["Stage 0 · Pretrain from scratch<br/><b>lucid-cc0-v3-512</b><br/>621K tiles · PxHere · CC0"]
+    B -- checkpoint --> C["Stage 1 · Finetune<br/><b>lucid-pd12m-512</b><br/>173K tiles · PD12M · CDLA-2.0"]
+    C -- checkpoint --> D["Stage 2 · Finetune-finetune<br/><b>lucid-pd12m-512-v2</b><br/>173K tiles · PD12M + UHD-IQA"]
+    D --> E["final model"]
+    D -. checkpoint selection .-> F["lucid-val-512<br/>headline: Urban100 / B100 / BHI100"]
 ```
 
 Each finetune stage loads the previous stage's checkpoint (`pretrain_network_g`
