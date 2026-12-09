@@ -247,7 +247,7 @@ flowchart LR
     B -- checkpoint --> C["Stage 1 · Finetune<br/><b>lucid-pd12m-512</b><br/>173K tiles · PD12M · CDLA-2.0"]
     C -- checkpoint --> D["Stage 2 · Finetune-finetune<br/><b>lucid-pd12m-512-v2</b><br/>173K tiles · PD12M + UHD-IQA"]
     D --> E["final model"]
-    D -. checkpoint selection .-> F["lucid-val-512<br/>headline: Urban100 / B100 / BHI100"]
+    D -. checkpoint selection .-> F["Stage 0: held-out val split<br/>Stages 1–2: lucid-val-512<br/>headline: Urban100 / B100 / BHI100"]
 ```
 
 Each finetune stage loads the previous stage's checkpoint (`pretrain_network_g`
