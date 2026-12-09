@@ -4,9 +4,9 @@
 
 ## Intro
 
-Following my [BHI filtering article](https://huggingface.co/blog/Phips/bhi-filtering), I developed LUCID — a faster, more automated approach to curating super-resolution training datasets.
+My dataset curation for super-resolution started in August 2023 with [FaceUp](https://github.com/Phhofm/models/releases/tag/faceup_dataset) — a [HyperIQA](https://openaccess.thecvf.com/content_CVPR_2020/papers/Su_Blindly_Assess_Image_Quality_in_the_Wild_Guided_by_a_CVPR_2020_paper.pdf)-curated version of FFHQ for my [FaceUp model series](https://github.com/Phhofm/models/releases/tag/4xFaceUpDAT_Series). It continued with the [BHI filtering article](https://huggingface.co/blog/Phips/bhi-filtering) (Blockiness + HyperIQA + IC9600, tested across DF2K, ImageNet and LSDIR) — and with a catch I only noticed afterwards: **oversharpening artifacts had survived BHI filtering**, and even made it into the [BHI100 validation set](https://github.com/Phhofm/bhi100-sisr-iqa-metrics). Opinion metrics *reward* sharpness, so sharpening halos sail through.
 
-While BHI combined HyperIQA and IC9600 for filtering, LUCID takes a different philosophical approach: instead of aesthetic quality metrics (which favor sharp, pleasing images), LUCID uses **technical signal quality metrics** that detect hidden degradations invisible to human vision but harmful to SR training.
+I went to the other extreme: [PSISRD_val125](https://huggingface.co/datasets/Phips/PSISRD_val125), ten IQA metrics per image (BRISQUE, HyperIQA, MANIQA, CLIPIQA+, TOPIQ_NR, MUSIQ, TReS, ARNIQA, blockiness, complexity), very strict, published with per-image scores. Correct results — but at million-image scale it is far too slow. LUCID is the synthesis: **technical signal gates first, fast enough for dataset scale.**
 
 ## The Problem with IQA Metrics
 
@@ -22,9 +22,9 @@ But SISR networks learn differently:
 - Respond to technical degradation artifacts
 - Don't "see" images like humans do
 
-**Important finding**: The community discovered oversharpening artifacts in some BHI-filtered datasets. IQA metrics often *reward* slight oversharpening since it makes images appear sharper — exactly what humans prefer. But these halos introduce false high-frequency content that confuses SR training.
+**Important finding**: oversharpening artifacts had survived my BHI-filtered datasets — and even the BHI100 validation set. IQA metrics often *reward* slight oversharpening since it makes images appear sharper — exactly what humans prefer. But these halos introduce false high-frequency content that confuses SR training.
 
-This mismatch led to inconsistent results in my early experiments. Models trained on "aesthetically pleasing" subsets often underperformed those trained on technically clean images.
+This mismatch led to inconsistent results in my early experiments. Models trained on "aesthetically pleasing" subsets often underperformed those trained on technically clean images. It matches what I saw when hunting for release checkpoints: I ran **68 IQA metrics** over the same validation images and every metric voted for a different best checkpoint ([IQA-PyTorch #182](https://github.com/chaofengc/IQA-PyTorch/issues/182)) — and when I later asked for a minimal metric selection for SISR evaluation, the correlation analysis showed several metrics agreeing with each other >0.9 while still not tracking SR quality itself ([IQA-PyTorch #247](https://github.com/chaofengc/IQA-PyTorch/issues/247), with the [BHI100 benchmark table](https://phhofm.github.io/bhi100-sisr-iqa-metrics/)).
 
 ## Speed Matters for Large Datasets
 
