@@ -128,6 +128,17 @@ lucid-calibrate-gates /path/to/reference_images
 lucid-calibrate       --input /path/to/reference_images   # tile-size score calibration
 ```
 
+**Too few tiles survive?** The gates are calibrated on one curated reference
+(PSISRD val125) — they are deliberately strict, and they do not transfer to
+every domain untouched. Measured example: on a pxhere-domain validation set,
+0 of 125 curated tiles passed the default `topiq_nr ≥ 0.665` bar. If your
+run rejects almost everything, don't lower thresholds by trial and error —
+calibrate: run `lucid-calibrate-gates` on ~100 representative images of YOUR
+target data, paste the suggested values into `THRESHOLDS` in
+`lucid/core/metrics.py` (or override single gates per run with
+`--iqa-gate metric:threshold`), or run `--no-iqa` for signal-gates-only
+filtering.
+
 ---
 
 ## 5. Verify a run
@@ -211,6 +222,7 @@ LUCID = that insight as one fast command: technical cleanliness (artifact gates)
 | `IQA gate … pyiqa is not installed` | `pip install -e ".[iqa]"` (default tier needs it) or run `--no-iqa` |
 | First run downloads models | One-time ~3 GB (ICNet is bundled; topiq/CLIP/NIQE/Q-ReAlign weights cached in `~/.cache`) |
 | Resume complains about changed gates | Intentional: never mix two gate configs in one dataset. Fresh run: drop `--resume` / delete workspace |
+| Very few tiles survive the gates | Gates are calibrated on one reference (PSISRD val125) and don't transfer blindly — recalibrate on ~100 of YOUR images: `lucid-calibrate-gates <folder>` (see §4) |
 | `--tile-size` rejected | 128/256/512/1024 only; add sizes via `lucid-calibrate --input <folder>` |
 | `lucid-gui` crashes | Needs tkinter: `sudo apt install python3-tk` |
 | No images found | Extensions: png/jpg/jpeg/webp/tif/tiff (case-insensitive) |
