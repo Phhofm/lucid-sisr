@@ -6,12 +6,7 @@
 
 **By [Philip Hofmann](https://github.com/Phhofm)** — one command turns raw images into clean, deduplicated SISR ground-truth tiles.
 
-```text
-raw images ──► signal gates ──► ICNet ──► perceptual cascade ──► dedupe ──► clean tiles
-              (6 metrics, CPU)  (junk      topiq → clipiqa+ →   (ResNet18,
-                                 floor)    niqe → qrealign       0.96 cosine)
-                                           — GPU, fail-closed
-```
+![The LUCID pipeline: raw images flow through six signal gates, an ICNet complexity junk floor, a fail-closed perceptual cascade, and embedding dedupe, producing clean tiles with a lineage CSV](https://huggingface.co/datasets/Phips/lucid-cc0-article/resolve/main/pipeline.svg)
 
 ---
 
@@ -200,14 +195,29 @@ Tile sizes 128/256/512/1024 ship with a per-size validation curve (R² ≥ 0.94)
 
 ## 8. Why filter this way
 
-From the [BHI methodology](https://huggingface.co/blog/Phips/bhi-filtering) ([dataset](https://huggingface.co/datasets/Phips/BHI), [BHI100 validation](https://github.com/Phhofm/bhi100-sisr-iqa-metrics)):
+**The lineage.** My dataset curation started in Aug 2023 with
+[FaceUp](https://github.com/Phhofm/models/releases/tag/faceup_dataset) — a
+HyperIQA-curated FFHQ for the [FaceUp model series](https://github.com/Phhofm/models/releases/tag/4xFaceUpDAT_Series).
+That became the [BHI methodology](https://huggingface.co/blog/Phips/bhi-filtering)
+([dataset](https://huggingface.co/datasets/Phips/BHI), [BHI100 validation](https://github.com/Phhofm/bhi100-sisr-iqa-metrics)).
+Then the catch: **oversharpening artifacts survived BHI filtering** — and even
+made it into the BHI100 validation set — because opinion metrics *reward*
+sharpness. I went to the other extreme with
+[PSISRD_val125](https://huggingface.co/datasets/Phips/PSISRD_val125): ten IQA
+metrics per image, very strict, published with per-image scores — correct, but
+far too slow at million-image scale. The conclusion from the IQA-PyTorch
+discussions ([#182 — 68 metrics, divergent "best"](https://github.com/chaofengc/IQA-PyTorch/issues/182),
+[#247 — metric selection & correlations](https://github.com/chaofengc/IQA-PyTorch/issues/247)):
+IQA is trained on human preference — good for the eye is not automatically
+good for a loss-optimizing SR network. **LUCID** is the answer: fast
+technical-cleanliness gates first, at dataset scale.
 
 - SISR nets optimize loss functions, not opinion scores — human-pleasing IQA (NIQE, BRISQUE, HyperIQA) doesn't track SR quality.
 - Web GT arrives lossy: JPEG blocks, editor oversharpening, compression noise. Humans ignore these; SR learns them.
 - **Removing only the worst tier beats keeping only the best**: BHI-filtered DF2K (69% smaller) outperformed the full dataset on PSNR/SSIM/DISTS; extreme reduction (2.3%) hurt.
 - Optimal complexity thresholds vary per dataset — hence the data-driven `lucid-calibrate-gates` instead of one magic number.
 
-LUCID = that insight as one fast command: technical cleanliness (artifact gates) + diversity (dedupe) + explicit complexity shaping, fully traceable.
+LUCID = that insight as one fast command: technical cleanliness (artifact gates) + diversity (dedupe) + explicit complexity shaping, fully traceable. The full journey is written up in the article: [LUCID — Fast Dataset Filtering for SISR Without Segmentation](https://huggingface.co/blog/Phips/lucid-filtering).
 
 ---
 
