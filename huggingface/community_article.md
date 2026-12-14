@@ -40,17 +40,7 @@ And my honest answer at the time was that I didn't know either — HyperIQA is d
 ![The IQA trap on a real tile: sharpening pushes the tile through the TOPIQ gate while the LUCID aliasing gate tracks the artifact](https://huggingface.co/datasets/Phips/lucid-cc0-article/resolve/main/iqa_trap.png)
 *Real tile, real scores. MUSIQ rewards the sharpening on almost every tile I tested; TOPIQ-NR peaked after moderate sharpening on most tiles — on this one it even pushed the tile across the 0.665 gate while the aliasing ratio moved toward its own fail line. The technical gate is the only one that tracks the artifact monotonically.*
 
-And this is not only true for a synthetic sharpening test — it shows up in the actual released dataset. I scanned all 12,000 tiles of BHI_small with LUCID's technical gates: **163 tiles (1.4%) exceed the aliasing threshold (0.65)** — sitting inside a dataset that BHI's HyperIQA + IC9600 filtering accepted. Zero of them fail the blockiness gate (that part of BHI worked). And the crux: these flagged tiles carry *strong* opinion scores — the most oversharpened COCO tile scores hyperIQA 0.784 and MUSIQ 77, near the top of the sample. Filter-wise it should have been caught; opinion-wise it looks great.
-
-![12 highest-aliasing tiles in BHI_small — the top of the gate's shortlist, annotated with their IQA scores](https://huggingface.co/datasets/Phips/lucid-cc0-article/resolve/main/oversharpening_showcase.png)
-*The twelve highest-aliasing tiles in BHI_small, sorted by LUCID's aliasing ratio — a shortlist that mixes confirmed halos with texture-heavy false positives (see below).*
-
-And here are the worst offenders at full resolution, so you can inspect them yourself instead of taking my word for it — and this is where it gets interesting, because visual inspection tells the three apart:
-
-![The three highest-aliasing tiles of BHI_small at full resolution, with 2x zoom crops of their highest-edge-density regions](https://huggingface.co/datasets/Phips/lucid-cc0-article/resolve/main/worst_tiles_inspection.png)
-*The three highest-aliasing tiles of BHI_small at full size (top) and 2× zooms into their busiest regions (bottom). Left: [COCO2017_train_853](https://huggingface.co/datasets/Phips/lucid-cc0-article/resolve/main/worst_COCO2017_train_853.png) — confirmed oversharpening, halos ringing around every edge. Middle and right — [Nomosv2_4522](https://huggingface.co/datasets/Phips/lucid-cc0-article/resolve/main/worst_Nomosv2_4522.png) (pine forest) and [Nomosv2_1972](https://huggingface.co/datasets/Phips/lucid-cc0-article/resolve/main/worst_Nomosv2_1972.png) (mosque ceiling) — no visible halos at all; their aliasing scores come from genuinely high-frequency natural texture: needle clusters and intricate pattern work.*
-
-That nuance matters, and I want to be straight about it: **the aliasing gate is a high-frequency-energy detector, not a halo judge.** It catches the 853-type oversharpening (true positive), but it also flags dense needle foliage and intricate architectural patterns (false positives) — I visually inspected all three, and only the street scene shows sharpening halos. The 163-tile number from the scan is therefore a *shortlist*, not a verdict: a mix of real oversharpening and texture-dense content that a fixed 0.65 threshold cannot separate. Two honest answers follow from that. First, thresholds need domain calibration — `lucid-calibrate-gates` exists precisely because a foliage-heavy corpus will over-flag at a fixed cut. Second, the automated gates shortlist candidates and the human eye confirms — which is, amusingly, step 8 of the manual process I described at the start of this post ("visually check / validate"). The gates don't remove that step; they shrink it from 12,000 tiles to a handful.
+And this is not only true for a synthetic sharpening test. Later in this post I scan the actual released BHI_small dataset — all 12,000 tiles — with LUCID's technical gates to quantify exactly this on real filtered content, including an uncomfortable finding about my own gates that belongs in the shortcomings section.
 
 It matches what I saw when hunting for release checkpoints: in August 2024 I ran **68 IQA metrics** over the same validation images and every metric voted for a different best checkpoint ([IQA-PyTorch #182](https://github.com/chaofengc/IQA-PyTorch/issues/182)) — and in January 2025 I asked for a minimal metric selection for SISR evaluation, which turned into a long discussion with the pyiqa author and @abcnorio: correlation analyses showing several metrics agreeing with each other >0.9 while still not tracking SR quality itself, the [BHI100 benchmark table](https://phhofm.github.io/bhi100-sisr-iqa-metrics/), and my attempt to merge `ahiq + (1−dists) + topiq_fr` into one robust score with a linear penalty for single-metric failures ([IQA-PyTorch #247](https://github.com/chaofengc/IQA-PyTorch/issues/247)). Stacking more opinion metrics never fixed the root problem — they measure human preference, not SR-learnability.
 
@@ -159,6 +149,22 @@ Filtering was not the only thread during those years. The BHI-era scoring script
 
 Then came the BHI experiments (published November 2024 as the [BHI filtering article](https://huggingface.co/blog/Phips/bhi-filtering)): BHI filtering across DF2K, ImageNet and LSDIR — DF2K dropped 69% of its tiles and *trained better*; ImageNet's blockiness gate alone removed 96.6% of candidates; LSDIR needed a looser IC9600 threshold (0.4 instead of 0.5). Removing only the worst tier beats keeping only the best — but extreme reduction (2.3%) hurt. And [PSISRD_val125](https://huggingface.co/datasets/Phips/PSISRD_val125) was the ten-metric extreme in the other direction, with a [13,761-image training set](https://huggingface.co/datasets/Phips/PSISRD) filtered the same way — correct, but it meant nights of my home PC scoring images.
 
+### Building a Fair Validation Set — BHI100 (November 2024)
+
+While comparing IQA metrics I also hit two annoyances with the *official* SISR validation sets. First, academic papers almost always only report PSNR and SSIM (sometimes LPIPS or DISTS) — and even there it matters whether that is `psnr` or `psnr-y`, which is usually not stated clearly. Second, the official sets have odd image dimensions: Urban100's img_004 is 1024×681 px, which is not evenly divisible by 2, 3 or 4 — so a bicubic-downscaled LR differs depending on whether it was produced with MATLAB's `imresize` or with Pillow. My attempts at reproducing reported paper numbers kept failing because of exactly this kind of thing.
+
+So I built my own validation set: [BHI100](https://huggingface.co/datasets/Phips/BHI100). I merged the validation HRs of Set5, Set14, BSD100, Urban100, Manga109, DIV2K and LSDIR, chose 480×480 px (evenly divisible by 2, 3 and 4), produced the HRs with Lanczos downsampling plus center-cropping, and then applied my own BHI filtering to the candidates — blockiness < 2 removed 106 images, HyperIQA ≥ 0.7 removed another 156, and IC9600 cut it down to exactly 100 images above 0.6. The bicubic x2/x3/x4 LR sets are included in the repo, so everybody can test on the exact same inputs.
+
+![DISTS metric scores of some released SISR paper pretrains on BHI100](https://raw.githubusercontent.com/Phhofm/bhi100-sisr-iqa-metrics/main/charts/dists.png)
+*DISTS scores of official released SISR paper pretrains, all run locally by me on the same BHI100 set.*
+
+Then I downloaded the official released 4× pretrain models of the SISR papers, ran local inference myself, and scored everything with pyiqa — so all models are compared fairly, on the same data, with the same procedure. The result is the interactive comparison table at [phhofm.github.io/bhi100-sisr-iqa-metrics](https://phhofm.github.io/bhi100-sisr-iqa-metrics/) with the underlying data and charts in the [bhi100-sisr-iqa-metrics repo](https://github.com/Phhofm/bhi100-sisr-iqa-metrics):
+
+![Screenshot of the interactive BHI100 metrics table](https://github.com/user-attachments/assets/2efecfd7-0d21-4c4a-9a6f-fd18acc30d78)
+*The interactive table — columns are sortable, every model scored with the same procedure.*
+
+And a small practical lesson from that exercise: running validation on the full Urban100 images without tiling is a gamble. SPAN handled it fine, but HAT-L had VRAM spikes that OOM'd my 12 GB card. Tiling validation is the way.
+
 The full catalog of curation releases across these years:
 
 | Release | Date | What it is | Size |
@@ -177,6 +183,22 @@ The full catalog of curation releases across these years:
 | [lucid_cc0 (v1)](https://huggingface.co/datasets/Phips/lucid_cc0) | 2026 | First LUCID build (PD12M + UHD-IQA) | 231,788 tiles |
 | [lucid-cc0-v2 / v2-hc / v2-hc-512](https://huggingface.co/datasets/Phips/lucid-cc0-v2) | 2026 | CC0 three-stage ladder (PxHere) | 1.17M / 193K / 101K |
 | [lucid-cc0-v3-512](https://huggingface.co/datasets/Phips/lucid-cc0-v3-512), [pd12m-512](https://huggingface.co/datasets/Phips/lucid-pd12m-512), [-v2](https://huggingface.co/datasets/Phips/lucid-pd12m-512-v2), [val-512](https://huggingface.co/datasets/Phips/lucid-val-512) | 12/2026 | The 512px family (recalibrated, cross-corpus ladder) | 621K+5K / 173K / 173K / 136 |
+
+## An Honest Audit: Scanning the Released BHI_small
+
+Everything above is the story I tell myself. So in December 2026 I did something less comfortable: I took the actual released [BHI_small dataset](https://huggingface.co/datasets/Phips/BHI_small) — the tiles that my own BHI filtering **accepted** — and scanned all 12,000 of them with LUCID's current technical gates.
+
+The result: **163 tiles (1.4%) exceed LUCID's aliasing threshold (0.65)**, and zero fail the blockiness gate. So the BHI blockiness filter did its job; the artifact that sailed through was oversharpening — exactly the failure mode the IQA trap predicts. And the crux: the flagged tiles carry *strong* opinion scores. The most oversharpened COCO tile scores hyperIQA 0.784 and MUSIQ 77, near the top of the whole sample. Filter-wise it should have been caught; opinion-wise it looks great.
+
+![12 highest-aliasing tiles in BHI_small — the top of the gate's shortlist, annotated with their IQA scores](https://huggingface.co/datasets/Phips/lucid-cc0-article/resolve/main/oversharpening_showcase.png)
+*The twelve highest-aliasing tiles in BHI_small, sorted by LUCID's aliasing ratio.*
+
+And here are the worst offenders at full resolution, so you can inspect them yourself instead of taking my word for it — and this is where it gets interesting, because visual inspection tells the three apart:
+
+![The three highest-aliasing tiles of BHI_small at full resolution, with 2x zoom crops of their highest-edge-density regions](https://huggingface.co/datasets/Phips/lucid-cc0-article/resolve/main/worst_tiles_inspection.png)
+*The three highest-aliasing tiles of BHI_small at full size (top) and 2× zooms into their busiest regions (bottom). Left: [COCO2017_train_853](https://huggingface.co/datasets/Phips/lucid-cc0-article/resolve/main/worst_COCO2017_train_853.png) — confirmed oversharpening, halos ringing around every edge. Middle and right — [Nomosv2_4522](https://huggingface.co/datasets/Phips/lucid-cc0-article/resolve/main/worst_Nomosv2_4522.png) (pine forest) and [Nomosv2_1972](https://huggingface.co/datasets/Phips/lucid-cc0-article/resolve/main/worst_Nomosv2_1972.png) (mosque ceiling) — no visible halos at all; their aliasing scores come from genuinely high-frequency natural texture: needle clusters and intricate pattern work.*
+
+That nuance matters, and I want to be straight about it: **the aliasing gate is a high-frequency-energy detector, not a halo judge.** It catches the 853-type oversharpening (true positive), but it also flags dense needle foliage and intricate architectural patterns (false positives) — I visually inspected all three, and only the street scene shows sharpening halos. The 163-tile number is therefore a *shortlist*, not a verdict: a mix of real oversharpening and texture-dense content that a fixed 0.65 threshold cannot separate.
 
 ## Run It Yourself (CLI, Provenance & Reproducibility)
 
@@ -242,7 +264,15 @@ Every run leaves a paper trail. `master_lineage.csv` maps every final tile back 
 | Disk space guard | No | Yes |
 | USB drive support | No | Auto I/O throttling |
 
-## What's Next
+## Shortcomings
+
+No filtering pipeline is done, and this one has shortcomings I know about:
+
+- **The aliasing gate over-flags high-frequency natural texture.** As the audit above showed, dense needle foliage and intricate patterns trip the fixed 0.65 threshold without any sharpening artifact — some legitimately clean, texture-rich tiles get filtered. The gate is a shortlist for visual confirmation, not a verdict.
+- **The threshold does not transfer blindly between domains.** The gates are calibrated on one curated reference (PSISRD val125): on a low-complexity-weighted 125-tile val sample, 0 of 125 passed the default `topiq_nr ≥ 0.665` bar, while the measured funnel on web-photo candidates passes ~3.9%. Same tool, different data, different survival rates — calibrate on your own reference with `lucid-calibrate-gates`.
+- **The v3-family training validation is still pending.** The method was validated (DiverSEG-IP equivalence above, v1-era), and the v3 quality improvements are measured at the tile level — but whether the recalibrated v3 build trains *better* than v2 is an A/B I have not run yet. Expected, not proven.
+
+## Future Work
 
 - Multi-dataset merging strategies
 - Per-dataset threshold profiles
