@@ -6,7 +6,9 @@
 
 ## Intro
 
-It started with the [Real-ESRGAN training docs](https://github.com/xinntao/Real-ESRGAN/blob/master/docs/Training.md) — crop to sub-images for faster I/O, generate multiscale — and a [YouTube walkthrough](https://www.youtube.com/watch?v=TBiVIzQkptI) of my manual dataset preparation ("Helaman's Process v1": score, filter, multiscale, crop, re-score, visually check, rename, meta_info.txt). In August 2023 I turned that into [FaceUp](https://github.com/Phhofm/models/releases/tag/faceup_dataset) — a [HyperIQA](https://openaccess.thecvf.com/content_CVPR_2020/papers/Su_Blindly_Assess_Image_Quality_in_the_Wild_Guided_by_a_CVPR_2020_paper.pdf)-curated version of FFHQ for my [FaceUp model series](https://github.com/Phhofm/models/releases/tag/4xFaceUpDAT_Series).
+It started with the [Real-ESRGAN training docs](https://github.com/xinntao/Real-ESRGAN/blob/master/docs/Training.md) — crop to sub-images for faster I/O, generate multiscale — and a [YouTube walkthrough](https://www.youtube.com/watch?v=TBiVIzQkptI) of my manual dataset preparation ("Helaman's Process v1": score, filter, multiscale, crop, re-score, visually check, rename, meta_info.txt). In August 2023 I turned that into [FaceUp](https://github.com/Phhofm/models/releases/tag/faceup_dataset) — a [HyperIQA](https://openaccess.thecvf.com/content_CVPR_2020/papers/Su_Blindly_Assess_Image_Quality_in_the_Wild_Guided_by_a_CVPR_2020_paper.pdf)-curated version of FFHQ for my [FaceUp model series](https://github.com/Phhofm/models/releases/tag/4xFaceUpDAT_Series). I first released it on the 2nd of September 2023 on the Enhance Everything Discord server, and later here on HuggingFace. One thing to note for later: FaceUp is built from FFHQ, which carries a non-commercial license — that seed grows into a proper problem further down this post.
+
+On the hardware side, most of the early work ran on a GTX 1660 Super with its 6 GB of VRAM; on the 9th of September 2023 I bought an RTX 3060 (12 GB) for 286 Fr. at Digitec, and I have been training everything on that one since.
 
 Then I read [Rethinking Image Super-Resolution from Training Data Perspectives](https://arxiv.org/pdf/2409.00768v1): the paper shows that heavy JPEG compression in the training data erodes SISR training, and that segmentation-based filtering helps. I rebuilt that idea **without segmentation** — blockiness plus [IC9600](https://github.com/tinglyfeng/IC9600) complexity as a much faster stand-in — and tested it as the [BHI filtering method](https://huggingface.co/blog/Phips/bhi-filtering) across DF2K, ImageNet and LSDIR (published November 2024). With a catch I only noticed afterwards: **oversharpening artifacts had survived BHI filtering**, and even made it into the [BHI100 validation set](https://github.com/Phhofm/bhi100-sisr-iqa-metrics). Opinion metrics *reward* sharpness, so sharpening halos sail through.
 
@@ -29,6 +31,22 @@ But SISR networks learn differently:
 **Important finding**: oversharpening artifacts had survived my BHI-filtered datasets — and even the BHI100 validation set. IQA metrics often *reward* slight oversharpening since it makes images appear sharper — exactly what humans prefer. But these halos introduce false high-frequency content that confuses SR training.
 
 This mismatch led to inconsistent results in my early experiments. It matches what I saw when hunting for release checkpoints: in August 2024 I ran **68 IQA metrics** over the same validation images and every metric voted for a different best checkpoint ([IQA-PyTorch #182](https://github.com/chaofengc/IQA-PyTorch/issues/182)) — and in January 2025 I asked for a minimal metric selection for SISR evaluation, which turned into a long discussion with the pyiqa author and @abcnorio: correlation analyses showing several metrics agreeing with each other >0.9 while still not tracking SR quality itself, the [BHI100 benchmark table](https://phhofm.github.io/bhi100-sisr-iqa-metrics/), and my attempt to merge `ahiq + (1−dists) + topiq_fr` into one robust score with a linear penalty for single-metric failures ([IQA-PyTorch #247](https://github.com/chaofengc/IQA-PyTorch/issues/247)). Stacking more opinion metrics never fixed the root problem — they measure human preference, not SR-learnability.
+
+## Building a Fair Validation Set — BHI100
+
+While comparing IQA metrics I also hit two annoyances with the *official* SISR validation sets. First, academic papers almost always only report PSNR and SSIM (sometimes LPIPS or DISTS) — and even there it matters whether that is `psnr` or `psnr-y`, which is usually not stated clearly. Second, the official sets have odd image dimensions: Urban100's img_004 is 1024×681 px, which is not evenly divisible by 2, 3 or 4 — so a bicubic-downscaled LR differs depending on whether it was produced with MATLAB's `imresize` or with Pillow. My attempts at reproducing reported paper numbers kept failing because of exactly this kind of thing.
+
+So I built my own validation set: [BHI100](https://huggingface.co/datasets/Phips/BHI100). I merged the validation HRs of Set5, Set14, BSD100, Urban100, Manga109, DIV2K and LSDIR, chose 480×480 px (evenly divisible by 2, 3 and 4), produced the HRs with Lanczos downsampling plus center-cropping, and then applied my own BHI filtering to the candidates — blockiness < 2 removed 106 images, HyperIQA ≥ 0.7 removed another 156, and IC9600 cut it down to exactly 100 images above 0.6. The bicubic x2/x3/x4 LR sets are included in the repo, so everybody can test on the exact same inputs.
+
+![DISTS metric scores of some released SISR paper pretrains on BHI100](https://raw.githubusercontent.com/Phhofm/bhi100-sisr-iqa-metrics/main/charts/dists.png)
+*DISTS scores of official released SISR paper pretrains, all run locally by me on the same BHI100 set.*
+
+Then I downloaded the official released 4× pretrain models of the SISR papers, ran local inference myself, and scored everything with pyiqa — so all models are compared fairly, on the same data, with the same procedure. The result is the interactive comparison table at [phhofm.github.io/bhi100-sisr-iqa-metrics](https://phhofm.github.io/bhi100-sisr-iqa-metrics/) with the underlying data and charts in the [bhi100-sisr-iqa-metrics repo](https://github.com/Phhofm/bhi100-sisr-iqa-metrics):
+
+![Screenshot of the interactive BHI100 metrics table](https://github.com/user-attachments/assets/2efecfd7-0d21-4c4a-9a6f-fd18acc30d78)
+*The interactive table — columns are sortable, every model scored with the same procedure.*
+
+And a small practical lesson from that exercise: running validation on the full Urban100 images without tiling is a gamble. SPAN handled it fine, but HAT-L had VRAM spikes that OOM'd my 12 GB card. Tiling validation is the way.
 
 ## Speed Matters for Large Datasets
 
@@ -61,7 +79,10 @@ The ICNet model (two ResNet-18 branches: detail + context) predicts per-tile com
 
 **Default threshold**: 0.45 (based on BHI experiments)
 
-This replaces human-centric metrics with a learned measure of what's useful for SR training.
+This replaces human-centric metrics with a learned measure of what's useful for SR training. The distribution it produces on a real run looks like this — the 173K surviving tiles of the PD12M run, with the cutoff visible on the left:
+
+![ICNet complexity distribution of the 173K surviving PD12M tiles](https://huggingface.co/datasets/Phips/lucid-pd12m-512/resolve/main/complexity_histogram.png)
+*Complexity histogram of the kept PD12M tiles; the score sheet in the dataset repo has every tile's value.*
 
 ## DiverSEG Inspiration (Without Segmentation)
 
@@ -74,6 +95,12 @@ LUCID draws inspiration from [DiverSEG](https://github.com/gohtanii/DiverSeg-dat
 | Quality outcome | Baseline | Equivalent (validated) |
 
 **Validation**: Tested on ImageNet+PASS with LUCID filtering → HAT-M training reached **identical PSNR/SSIM curves** as DiverSEG-IP, proving segmentation-free filtering matches segmentation-aware curation.
+
+![PSNR curves: LUCID-filtered vs DiverSEG-IP vs baselines on 4x HAT-M + Urban100](https://huggingface.co/datasets/Phips/lucid-cc0-article/resolve/main/training_logs/comparison_psnr.png)
+*PSNR validation curves — LUCID filtering (no segmentation) matches DiverSEG-IP.*
+
+![SSIM curves: LUCID-filtered vs DiverSEG-IP vs baselines on 4x HAT-M + Urban100](https://huggingface.co/datasets/Phips/lucid-cc0-article/resolve/main/training_logs/comparison_ssim.png)
+*Same for SSIM.*
 
 ## Installation & Quick Start
 
@@ -129,6 +156,11 @@ Most online datasets have hidden issues:
 - **Compression noise** — degrades learning signals
 
 Unlike IQA metrics that reward sharp aesthetics, LUCID detects these technical issues to provide cleaner training signals.
+
+To make the JPEG-block problem concrete, here is the blockiness score distribution I measured back in the BHI post — the tail on the right is compression damage that is easy to miss by eye:
+
+![Blockiness score distribution on DF2K, measured for the BHI post](https://cdn-uploads.huggingface.co/production/uploads/634e9aa407e669188d3912f9/t4hBD4L13wrxl_DE4lsHa.png)
+*Blockiness distribution over DF2K — from the BHI filtering article.*
 
 ## Why Permissive: The Academic License Trap
 
@@ -261,10 +293,19 @@ The [lucid-cc0-article dataset](https://huggingface.co/datasets/Phips/lucid-cc0-
 
 Stages are source-disjoint (PxHere vs PD12M vs UHD-IQA) and each generation is deduplicated against its predecessor with the previous release's embeddings as seed. Checkpoint selection per stage: the pretrain uses its built-in held-out val split; the finetunes select on [lucid-val-512](https://huggingface.co/datasets/Phips/lucid-val-512); headline numbers stay on Urban100/B100/BHI100. The v1 dataset ([lucid_cc0](https://huggingface.co/datasets/Phips/lucid_cc0), 231,788 tiles) remains available as the historical predecessor.
 
+![The LUCID training ladder: random-init SISR network, pretrained on lucid-cc0-v3-512, finetuned on lucid-pd12m-512, finetune-finetuned on lucid-pd12m-512-v2, validated on lucid-val-512](https://huggingface.co/datasets/Phips/lucid-cc0-article/resolve/main/ladder.svg)
+*The training ladder — dataset names, sizes and the per-stage checkpoint selection.*
+
+A random sample of 60 training tiles from lucid-cc0-v3-512, for a quick eye check:
+
+![Random sample of 60 tiles from lucid-cc0-v3-512](https://huggingface.co/datasets/Phips/lucid-cc0-v3-512/resolve/main/contact_sheet_train.png)
+*Random 60-tile sample from the 621K training tiles.*
+
 ## Future Work
 
 - Multi-dataset merging strategies
 - Per-dataset threshold profiles
 - Integration with neosr training pipeline
+- The Wikimedia Commons CC0/PD source list (11,453 URLs) is enumerated and ready — a Commons-based LUCID set is the next candidate
 
 You made it to the end! Thank you for reading :)
