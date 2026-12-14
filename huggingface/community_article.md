@@ -1,5 +1,8 @@
 # LUCID: Fast Dataset Filtering for SISR Without Segmentation
 
+> **WORK IN PROGRESS — UNFINISHED DRAFT.**
+> This article is still being written; sections will change and grow. Do not cite or share yet — the finished version will be published as a proper community article.
+
 [Community Article](/blog/community)
 
 > **TL;DR — why LUCID exists.** Two problems, one tool. (1) IQA metrics are trained on human preference: they reward oversharpening and miss technical damage, so *"looks good"* ≠ *"trains well"* — and stacking ten of them made filtering correct but uselessly slow. (2) The standard SISR corpora are academic-only, so weights trained on them carry license uncertainty. LUCID fixes both: fast technical-cleanliness gates at dataset scale, and a 512px dataset family built exclusively from CC0/CDLA-Permissive-2.0 sources — the pretraining data behind my permissive [NERVE](https://huggingface.co/Phips/NERVE), [PULSE](https://huggingface.co/Phips/PULSE) and [HEART](https://huggingface.co/Phips/HEART) models.
