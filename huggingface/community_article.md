@@ -162,6 +162,43 @@ To make the JPEG-block problem concrete, here is the blockiness score distributi
 ![Blockiness score distribution on DF2K, measured for the BHI post](https://cdn-uploads.huggingface.co/production/uploads/634e9aa407e669188d3912f9/t4hBD4L13wrxl_DE4lsHa.png)
 *Blockiness distribution over DF2K — from the BHI filtering article.*
 
+## The Dataset Catalog
+
+All the curation releases across these years, in one table — this is the part that consumed the time:
+
+| Release | Date | What it is | Size |
+| -------- | ----- | ----------- | ----- |
+| [FaceUp](https://github.com/Phhofm/models/releases/tag/faceup_dataset) | 02.09.2023 | FFHQ + HyperIQA curation, 512px (first released on the Enhance Everything Discord) | 10,000 images |
+| [Lexica](https://github.com/Phhofm/models/releases/tag/lexica_dataset) | 02.09.2023 | SD/AI-generated content, 512px | 43,856 images |
+| [SSDIR](https://github.com/Phhofm/models/releases/tag/ssdir_dataset) | 04.09.2023 | LSDIR quality curation (84,991 candidates) | tiled, + val split |
+| [ArtFaces](https://github.com/Phhofm/models/releases/tag/dataset_artfaces) | — | METFACES curation, 512px | 5,630 images |
+| [Nature](https://github.com/Phhofm/models/releases/tag/nature_dataset) | — | iNaturalist 2017 curation (675K candidates, 200 GB source) | small 3,000 / medium 7,000 |
+| [4xNomosRealWeb dataset](https://github.com/Phhofm/models/releases/tag/4xnomosrealweb_dataset) | — | Web photos + realistic degradations for 4× training | 6,000 HR |
+| [Ludvae200](https://github.com/Phhofm/models/releases/tag/Ludvae200) | 25.03.2024 | 1× realistic-noise degradation **model** (LUD-VAE, CC BY 4.0) | 190k iters |
+| [BHI-filtered sets](https://huggingface.co/datasets/Phips/BHI) | 11/2024 | DF2K (−69%), ImageNet, LSDIR filtered | per post |
+| [BHI100](https://huggingface.co/datasets/Phips/BHI100) | 11/2024 | Fair validation set, 480px + all LR scales | 100 images |
+| [PSISRD](https://huggingface.co/datasets/Phips/PSISRD) | 2025 | 10-metric strict curation | 13,761 images |
+| [PSISRD_val125](https://huggingface.co/datasets/Phips/PSISRD_val125) | 2025 | 10-metric validation, per-image scores published | 125 images |
+| [lucid_cc0 (v1)](https://huggingface.co/datasets/Phips/lucid_cc0) | 2026 | First LUCID build (PD12M + UHD-IQA) | 231,788 tiles |
+| [lucid-cc0-v2 / v2-hc / v2-hc-512](https://huggingface.co/datasets/Phips/lucid-cc0-v2) | 2026 | CC0 three-stage ladder (PxHere) | 1.17M / 193K / 101K |
+| [lucid-cc0-v3-512](https://huggingface.co/datasets/Phips/lucid-cc0-v3-512), [pd12m-512](https://huggingface.co/datasets/Phips/lucid-pd12m-512), [-v2](https://huggingface.co/datasets/Phips/lucid-pd12m-512-v2), [val-512](https://huggingface.co/datasets/Phips/lucid-val-512) | 12/2026 | The 512px family (recalibrated, cross-corpus ladder) | 621K+5K / 173K / 173K / 136 |
+
+## The LUCID Feature Set
+
+The catalog above shows the datasets; here is what the pipeline grew along the way, mostly the hard way:
+
+- **Per-size score calibration** (`lucid-calibrate`): ICNet complexity is calibrated per tile size against a reference, so the same threshold means the same thing at 128/256/512/1024 px.
+- **Gate calibration** (`lucid-calibrate-gates`): the perceptual thresholds are derived from YOUR reference folder instead of one magic number — exactly the lesson from the 0/125 result.
+- **Full per-tile provenance**: `master_lineage.csv` maps every final tile back to its source image, plus `ingest_scores.csv` with every metric of every scored tile — nothing is a black box.
+- **Run artifacts**: score histograms, threshold-audit files, per-scale pass-rate stats, and a top-100 calibration-outlier CSV per run — so a dataset can always be audited after the fact.
+- **Seeded dedupe**: each new dataset generation is deduplicated against the previous release's embeddings, which is what keeps the ladder stages source-disjoint in practice, not just by platform.
+- **Flat-path batching**: tile-sized inputs skip staging entirely and score in cross-image batches — a folder of 100k pre-tiled inputs crawls at roughly 17 tiles/s instead of one GPU roundtrip per image.
+- **Gate-mixing protection**: `run_config.json` records the exact gate configuration per run; `--resume` refuses to silently mix two gate configurations into one dataset.
+
+## The v2 → v3 Debugging Story
+
+The v2 build looked fine until the evaluation pass traced **five concrete defects**: the blockiness gate evaluated the wrong statistic and was effectively inert; the noise gate was anti-detail and rejected about half of curated-quality content; dedupe compared tiles batch-pooled so same-batch duplicates slipped through; EXIF orientation was ignored, so rotated photos produced sideways tiles; and the CLIP-IQA gate read scores at the wrong index and silently changed results depending on what was installed. All five were traced, fixed, and covered by tests — and afterwards every gate threshold was recalibrated against the measured curated reference. That debugging pass is the difference between v2 and v3.
+
 ## Why Permissive: The Academic License Trap
 
 There is a second reason LUCID exists, beyond filtering quality. The standard SISR training corpora — DIV2K, its combination into DF2K, and stacked further into DFLIP (DF2K + LSDIR + FFHQ) — are **academic, research-only datasets**: a restrictive composite license (CC BY-NC-SA 4.0 plus DIV2K/LSDIR academic terms). A network trained on them is derived work; what you may legally do with the released weights stays uncertain — especially commercially.
@@ -300,6 +337,10 @@ A random sample of 60 training tiles from lucid-cc0-v3-512, for a quick eye chec
 
 ![Random sample of 60 tiles from lucid-cc0-v3-512](https://huggingface.co/datasets/Phips/lucid-cc0-v3-512/resolve/main/contact_sheet_train.png)
 *Random 60-tile sample from the 621K training tiles.*
+
+## The Models Built on It
+
+Datasets are only half the story — the other half is what they trained. The [FaceUp model series](https://github.com/Phhofm/models/releases/tag/4xFaceUpDAT_Series) was trained on the FaceUp dataset back in 2023. The [2xPublic_realplksr_dysample_layernorm](https://github.com/Phhofm/models) family was trained on PSISRD and validated on PSISRD_val125. And the current generation — the [NERVE](https://huggingface.co/Phips/NERVE), [PULSE](https://huggingface.co/Phips/PULSE) and [HEART](https://huggingface.co/Phips/HEART) families on HuggingFace — trains on the LUCID 512 ladder: pretrains from `lucid-cc0-v3-512`, with finetunes stepping through `lucid-pd12m-512` and `lucid-pd12m-512-v2`. Because the ladder is CC0/CDLA end to end, those weights — and anyone's finetunes built on them — can be used, redistributed and sold without license questions. That is the point of the whole exercise.
 
 ## Future Work
 
