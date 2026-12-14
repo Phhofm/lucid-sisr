@@ -104,7 +104,7 @@ LUCID draws inspiration from [DiverSEG](https://github.com/gohtanii/DiverSeg-dat
 ![SSIM curves: LUCID-filtered vs DiverSEG-IP vs baselines on 4x HAT-M + Urban100](https://huggingface.co/datasets/Phips/lucid-cc0-article/resolve/main/training_logs/comparison_ssim.png)
 *Same for SSIM.*
 
-There is also a complexity-threshold lesson in those experiments: higher complexity thresholds lead to faster PSNR/SSIM convergence in early training. At a 0.6 complexity cutoff, LUCID produced a dataset that matched DiverSeg-IP's performance on 4× HAT-M + Urban100 with 232K tiles instead of 526K.
+There is also a complexity-threshold lesson in those experiments: higher complexity thresholds lead to faster PSNR/SSIM convergence in early training. At a 0.6 complexity cutoff, LUCID produced a dataset that matched DiverSEG-IP's performance on 4× HAT-M + Urban100 with 232K tiles instead of 526K.
 
 ## What We Built: The LUCID 512 Family & Training Ladder
 
@@ -169,20 +169,20 @@ The full catalog of curation releases across these years:
 
 | Release | Date | What it is | Size |
 | -------- | ----- | ----------- | ----- |
-| [FaceUp](https://github.com/Phhofm/models/releases/tag/faceup_dataset) | 02.09.2023 | FFHQ + HyperIQA curation, 512px | 10,000 images |
-| [Lexica](https://github.com/Phhofm/models/releases/tag/lexica_dataset) | 02.09.2023 | SD/AI-generated content, 512px | 43,856 images |
-| [SSDIR](https://github.com/Phhofm/models/releases/tag/ssdir_dataset) | 04.09.2023 | LSDIR quality curation (84,991 candidates) | tiled, + val split |
+| [FaceUp](https://github.com/Phhofm/models/releases/tag/faceup_dataset) | Sep 2023 | FFHQ + HyperIQA curation, 512px | 10,000 images |
+| [Lexica](https://github.com/Phhofm/models/releases/tag/lexica_dataset) | Sep 2023 | SD/AI-generated content, 512px | 43,856 images |
+| [SSDIR](https://github.com/Phhofm/models/releases/tag/ssdir_dataset) | Sep 2023 | LSDIR quality curation (84,991 candidates) | tiled, + val split |
 | [ArtFaces](https://github.com/Phhofm/models/releases/tag/dataset_artfaces) | — | METFACES curation, 512px | 5,630 images |
 | [Nature](https://github.com/Phhofm/models/releases/tag/nature_dataset) | — | iNaturalist 2017 curation (675K candidates, 200 GB source) | small 3,000 / medium 7,000 |
 | [4xNomosRealWeb dataset](https://github.com/Phhofm/models/releases/tag/4xnomosrealweb_dataset) | — | Web photos + realistic degradations for 4× training | 6,000 HR |
-| [Ludvae200](https://github.com/Phhofm/models/releases/tag/Ludvae200) | 25.03.2024 | 1× realistic-noise degradation **model** (LUD-VAE, CC BY 4.0) | 190k iters |
-| [BHI-filtered sets](https://huggingface.co/datasets/Phips/BHI) | 11/2024 | DF2K (−69%), ImageNet, LSDIR filtered | per post |
-| [BHI100](https://huggingface.co/datasets/Phips/BHI100) | 11/2024 | Fair validation set, 480px + all LR scales | 100 images |
+| [Ludvae200](https://github.com/Phhofm/models/releases/tag/Ludvae200) | Mar 2024 | 1× realistic-noise degradation **model** (LUD-VAE, CC BY 4.0) | 190k iters |
+| [BHI-filtered sets](https://huggingface.co/datasets/Phips/BHI) | Nov 2024 | DF2K (−69%), ImageNet, LSDIR filtered | per post |
+| [BHI100](https://huggingface.co/datasets/Phips/BHI100) | Nov 2024 | Fair validation set, 480px + all LR scales | 100 images |
 | [PSISRD](https://huggingface.co/datasets/Phips/PSISRD) | 2025 | 10-metric strict curation | 13,761 images |
 | [PSISRD_val125](https://huggingface.co/datasets/Phips/PSISRD_val125) | 2025 | 10-metric validation, per-image scores published | 125 images |
 | [lucid_cc0 (v1)](https://huggingface.co/datasets/Phips/lucid_cc0) | 2026 | First LUCID build (PD12M + UHD-IQA) | 231,788 tiles |
 | [lucid-cc0-v2 / v2-hc / v2-hc-512](https://huggingface.co/datasets/Phips/lucid-cc0-v2) | 2026 | CC0 three-stage ladder (PxHere) | 1.17M / 193K / 101K |
-| [lucid-cc0-v3-512](https://huggingface.co/datasets/Phips/lucid-cc0-v3-512), [pd12m-512](https://huggingface.co/datasets/Phips/lucid-pd12m-512), [-v2](https://huggingface.co/datasets/Phips/lucid-pd12m-512-v2), [val-512](https://huggingface.co/datasets/Phips/lucid-val-512) | 12/2026 | The 512px family (recalibrated, cross-corpus ladder) | 621K+5K / 173K / 173K / 136 |
+| [lucid-cc0-v3-512](https://huggingface.co/datasets/Phips/lucid-cc0-v3-512), [pd12m-512](https://huggingface.co/datasets/Phips/lucid-pd12m-512), [-v2](https://huggingface.co/datasets/Phips/lucid-pd12m-512-v2), [val-512](https://huggingface.co/datasets/Phips/lucid-val-512) | Dec 2026 | The 512px family (recalibrated, cross-corpus ladder) | 621K+5K / 173K / 173K / 136 |
 
 ## An Honest Audit: Scanning the Released BHI_small
 
@@ -241,7 +241,7 @@ Every run leaves a paper trail. `master_lineage.csv` maps every final tile back 
 ### What the Pipeline Grew Along the Way
 
 - **Per-size score calibration** (`lucid-calibrate`): ICNet complexity is calibrated per tile size against a reference, so the same threshold means the same thing at 128/256/512/1024 px.
-- **Gate calibration** (`lucid-calibrate-gates`): the perceptual thresholds are derived from YOUR reference folder instead of one magic number — exactly the lesson from the 0/125 result.
+- **Gate calibration** (`lucid-calibrate-gates`): the perceptual thresholds are derived from YOUR reference folder instead of one magic number — exactly the lesson from the 0/125 result (see Shortcomings below).
 - **Seeded dedupe**: each new dataset generation is deduplicated against the previous release's embeddings, which is what keeps the ladder stages source-disjoint in practice, not just by platform.
 - **Flat-path batching**: tile-sized inputs skip staging entirely and score in cross-image batches — a folder of 100k pre-tiled inputs runs at roughly 17 tiles/s instead of one GPU roundtrip per image.
 - **Gate-mixing protection**: `run_config.json` records the exact gate configuration per run; `--resume` refuses to silently mix two gate configurations into one dataset.
@@ -280,6 +280,6 @@ No filtering pipeline is done, and this one has shortcomings I know about:
 - The Wikimedia Commons CC0/PD source list (11,453 URLs) is enumerated and ready — a Commons-based LUCID set is the next candidate
 - A halo-aware aliasing detector: the current gate measures high-frequency energy globally, which cannot tell sharpening halos from dense natural texture (see above) — edge-localized ringing detection would separate the two, and needs a labeled set of halo examples to validate against
 
-If you want to try it: the [lucid-cc0-v3-512 dataset](https://huggingface.co/datasets/Phips/lucid-cc0-v3-512/datasets-viewer) viewer is open, the pipeline is at [github.com/Phhofm/lucid-sisr](https://github.com/Phhofm/lucid-sisr), and the permissive weights trained on this ladder are [NERVE](https://huggingface.co/Phips/NERVE), [PULSE](https://huggingface.co/Phips/PULSE) and [HEART](https://huggingface.co/Phips/HEART).
+If you want to try it: the [lucid-cc0-v3-512 dataset viewer](https://huggingface.co/datasets/Phips/lucid-cc0-v3-512/viewer) is open, the pipeline is at [github.com/Phhofm/lucid-sisr](https://github.com/Phhofm/lucid-sisr), and the permissive weights trained on this ladder are [NERVE](https://huggingface.co/Phips/NERVE), [PULSE](https://huggingface.co/Phips/PULSE) and [HEART](https://huggingface.co/Phips/HEART).
 
 You made it to the end! Thank you for reading :)
