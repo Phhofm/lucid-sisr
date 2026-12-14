@@ -125,14 +125,15 @@ lucid-calibrate       --input /path/to/reference_images   # tile-size score cali
 
 **Too few tiles survive?** The gates are calibrated on one curated reference
 (PSISRD val125) — they are deliberately strict, and they do not transfer to
-every domain untouched. Measured example: on a pxhere-domain validation set,
-0 of 125 curated tiles passed the default `topiq_nr ≥ 0.665` bar. If your
-run rejects almost everything, don't lower thresholds by trial and error —
-calibrate: run `lucid-calibrate-gates` on ~100 representative images of YOUR
-target data, paste the suggested values into `THRESHOLDS` in
-`lucid/core/metrics.py` (or override single gates per run with
-`--iqa-gate metric:threshold`), or run `--no-iqa` for signal-gates-only
-filtering.
+every domain untouched. Measured example: with default gates, the binding
+perceptual gate (`topiq_nr ≥ 0.665`) passed only ~3.9% of web-photo candidate
+tiles on a 1,000-image probe, and a deliberately low-complexity-weighted
+125-tile sample of the val split passed 0/125. If your run rejects almost
+everything, don't lower thresholds by trial and error — calibrate: run
+`lucid-calibrate-gates` on ~100 representative images of YOUR target data,
+paste the suggested values into `THRESHOLDS` in `lucid/core/metrics.py` (or
+override single gates per run with `--iqa-gate metric:threshold`), or run
+`--no-iqa` for signal-gates-only filtering.
 
 ---
 

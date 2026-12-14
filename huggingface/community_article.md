@@ -31,6 +31,15 @@ But SISR networks learn differently:
 
 **The finding that started LUCID**: oversharpening artifacts had survived my BHI-filtered datasets — and even the BHI100 validation set. IQA metrics often *reward* slight oversharpening since it makes images appear sharper — exactly what humans prefer. But these halos introduce false high-frequency content that confuses SR training. This mismatch led to inconsistent results in my early experiments: models trained on "aesthetically pleasing" subsets often underperformed those trained on technically clean images.
 
+It is not just my own observation. In May 2025 a community member ran into the same wall on Discord — testing "bhi small" and wanting to filter oversharpened images out:
+
+> *"do you guys know if any of these metrics penalize oversharpening? I've been testing bhi small, but I think it contains some oversharpened images like these which I'd want to filter out of the dataset"*
+
+And my honest answer at the time was that I didn't know either — HyperIQA is drawn to sharper content, and *maybe* some IQA would penalize oversharpening, "maybe they would need to be tested". So I eventually ran exactly that test on a real validation tile: clean, vs. the same tile after a standard editor-style unsharp mask at 100% and 200%.
+
+![The IQA trap on a real tile: sharpening pushes the tile through the TOPIQ gate while the LUCID aliasing gate tracks the artifact](https://huggingface.co/datasets/Phips/lucid-cc0-article/resolve/main/iqa_trap.png)
+*Real tile, real scores. MUSIQ rewards the sharpening on almost every tile I tested; TOPIQ-NR peaked after moderate sharpening on most tiles — on this one it even pushed the tile across the 0.665 gate while the aliasing ratio moved toward its own fail line. The technical gate is the only one that tracks the artifact monotonically.*
+
 It matches what I saw when hunting for release checkpoints: in August 2024 I ran **68 IQA metrics** over the same validation images and every metric voted for a different best checkpoint ([IQA-PyTorch #182](https://github.com/chaofengc/IQA-PyTorch/issues/182)) — and in January 2025 I asked for a minimal metric selection for SISR evaluation, which turned into a long discussion with the pyiqa author and @abcnorio: correlation analyses showing several metrics agreeing with each other >0.9 while still not tracking SR quality itself, the [BHI100 benchmark table](https://phhofm.github.io/bhi100-sisr-iqa-metrics/), and my attempt to merge `ahiq + (1−dists) + topiq_fr` into one robust score with a linear penalty for single-metric failures ([IQA-PyTorch #247](https://github.com/chaofengc/IQA-PyTorch/issues/247)). Stacking more opinion metrics never fixed the root problem — they measure human preference, not SR-learnability.
 
 And to make the damage concrete: most online datasets carry JPEG block boundaries (every 8 pixels, invisible to the eye), oversharpening halos, and compression noise. Humans ignore these; a loss-optimizing network learns them. Here is the blockiness score distribution I measured back in the BHI post — the tail on the right is compression damage that is easy to miss by eye:
