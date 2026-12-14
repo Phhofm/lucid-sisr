@@ -159,6 +159,14 @@ def aliasing_ratio(gray: np.ndarray) -> float:
     tile-boundary discontinuity leakage that made the unwindowed version
     reject ordinary sharp natural content.
 
+    Known limitation: this is a high-frequency-energy detector, not a halo
+    judge. Dense natural ultra-high-frequency texture (needle foliage,
+    intricate architectural patterns) also loads the outer ring and can
+    produce false positives without any sharpening artifact (measured:
+    BHI_small's top-aliasing tiles mix confirmed halos with visually clean
+    forest/pattern tiles). Treat the gate as a shortlist for domain
+    calibration and visual confirmation — see `lucid-calibrate-gates`.
+
     Args:
         gray: Grayscale image as numpy array.
 

@@ -248,6 +248,7 @@ Every run leaves a paper trail. `master_lineage.csv` maps every final tile back 
 - Per-dataset threshold profiles
 - Integration with neosr training pipeline
 - The Wikimedia Commons CC0/PD source list (11,453 URLs) is enumerated and ready — a Commons-based LUCID set is the next candidate
+- A halo-aware aliasing detector: the current gate measures high-frequency energy globally, which cannot tell sharpening halos from dense natural texture (see above) — edge-localized ringing detection would separate the two, and needs a labeled set of halo examples to validate against
 
 If you want to try it: the [lucid-cc0-v3-512 dataset](https://huggingface.co/datasets/Phips/lucid-cc0-v3-512/datasets-viewer) viewer is open, the pipeline is at [github.com/Phhofm/lucid-sisr](https://github.com/Phhofm/lucid-sisr), and the permissive weights trained on this ladder are [NERVE](https://huggingface.co/Phips/NERVE), [PULSE](https://huggingface.co/Phips/PULSE) and [HEART](https://huggingface.co/Phips/HEART).
 
