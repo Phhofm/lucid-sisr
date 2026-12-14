@@ -212,6 +212,14 @@ IQA is trained on human preference — good for the eye is not automatically
 good for a loss-optimizing SR network. **LUCID** is the answer: fast
 technical-cleanliness gates first, at dataset scale.
 
+And the reason for CC0/CDLA licensing specifically: the standard SISR corpora
+(DIV2K → DF2K → DFLIP) are academic-only — a network trained on them is
+derived work with unclear commercial standing. LUCID 512 (CC0 +
+CDLA-Permissive-2.0) feeds my permissive model families —
+[NERVE](https://huggingface.co/Phips/NERVE), [PULSE](https://huggingface.co/Phips/PULSE),
+[HEART](https://huggingface.co/Phips/HEART) — with zero restrictions on the
+released weights, for me and for any finetune built on them.
+
 - SISR nets optimize loss functions, not opinion scores — human-pleasing IQA (NIQE, BRISQUE, HyperIQA) doesn't track SR quality.
 - Web GT arrives lossy: JPEG blocks, editor oversharpening, compression noise. Humans ignore these; SR learns them.
 - **Removing only the worst tier beats keeping only the best**: BHI-filtered DF2K (69% smaller) outperformed the full dataset on PSNR/SSIM/DISTS; extreme reduction (2.3%) hurt.

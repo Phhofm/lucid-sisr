@@ -4,9 +4,11 @@
 
 ## Intro
 
-My dataset curation for super-resolution started in August 2023 with [FaceUp](https://github.com/Phhofm/models/releases/tag/faceup_dataset) — a [HyperIQA](https://openaccess.thecvf.com/content_CVPR_2020/papers/Su_Blindly_Assess_Image_Quality_in_the_Wild_Guided_by_a_CVPR_2020_paper.pdf)-curated version of FFHQ for my [FaceUp model series](https://github.com/Phhofm/models/releases/tag/4xFaceUpDAT_Series). It continued with the [BHI filtering article](https://huggingface.co/blog/Phips/bhi-filtering) (Blockiness + HyperIQA + IC9600, tested across DF2K, ImageNet and LSDIR) — and with a catch I only noticed afterwards: **oversharpening artifacts had survived BHI filtering**, and even made it into the [BHI100 validation set](https://github.com/Phhofm/bhi100-sisr-iqa-metrics). Opinion metrics *reward* sharpness, so sharpening halos sail through.
+It started with the [Real-ESRGAN training docs](https://github.com/xinntao/Real-ESRGAN/blob/master/docs/Training.md) — crop to sub-images for faster I/O, generate multiscale — and a [YouTube walkthrough](https://www.youtube.com/watch?v=TBiVIzQkptI) of my manual dataset preparation ("Helaman's Process v1": score, filter, multiscale, crop, re-score, visually check, rename, meta_info.txt). In August 2023 I turned that into [FaceUp](https://github.com/Phhofm/models/releases/tag/faceup_dataset) — a [HyperIQA](https://openaccess.thecvf.com/content_CVPR_2020/papers/Su_Blindly_Assess_Image_Quality_in_the_Wild_Guided_by_a_CVPR_2020_paper.pdf)-curated version of FFHQ for my [FaceUp model series](https://github.com/Phhofm/models/releases/tag/4xFaceUpDAT_Series).
 
-I went to the other extreme: [PSISRD_val125](https://huggingface.co/datasets/Phips/PSISRD_val125), ten IQA metrics per image (BRISQUE, HyperIQA, MANIQA, CLIPIQA+, TOPIQ_NR, MUSIQ, TReS, ARNIQA, blockiness, complexity), very strict, published with per-image scores. Correct results — but at million-image scale it is far too slow. LUCID is the synthesis: **technical signal gates first, fast enough for dataset scale.**
+Then I read [Rethinking Image Super-Resolution from Training Data Perspectives](https://arxiv.org/pdf/2409.00768v1): the paper shows that heavy JPEG compression in the training data erodes SISR training, and that segmentation-based filtering helps. I rebuilt that idea **without segmentation** — blockiness plus [IC9600](https://github.com/tinglyfeng/IC9600) complexity as a much faster stand-in — and tested it as the [BHI filtering method](https://huggingface.co/blog/Phips/bhi-filtering) across DF2K, ImageNet and LSDIR. With a catch I only noticed afterwards: **oversharpening artifacts had survived BHI filtering**, and even made it into the [BHI100 validation set](https://github.com/Phhofm/bhi100-sisr-iqa-metrics). Opinion metrics *reward* sharpness, so sharpening halos sail through.
+
+I went to the other extreme: [PSISRD_val125](https://huggingface.co/datasets/Phips/PSISRD_val125) — ten IQA metrics per image (BRISQUE, HyperIQA, MANIQA, CLIPIQA+, TOPIQ_NR, MUSIQ, TReS, ARNIQA, blockiness, complexity), very strict, per-image scores published, plus a [13,761-image training set](https://huggingface.co/datasets/Phips/PSISRD) filtered the same way. Correct results — but it meant nights of my home PC scoring images, hopeless at million-image scale. LUCID is the synthesis: **fast technical signal gates first, slow IQA only for the survivors — and built for permissive licensing** (more on that below).
 
 ## The Problem with IQA Metrics
 
@@ -28,7 +30,13 @@ This mismatch led to inconsistent results in my early experiments. Models traine
 
 ## Speed Matters for Large Datasets
 
-Previous approaches like [PSISRD](https://huggingface.co/datasets/Phips/PSISRD_val125) used 10+ IQA metrics per image. For large datasets like PD12M, this would take **days** to complete. LUCID uses only signal-based metrics (computable in milliseconds each) plus one ICNet pass, making it practical for million-image datasets.
+Previous approaches like [PSISRD](https://huggingface.co/datasets/Phips/PSISRD_val125) used 10+ IQA metrics per image. For large datasets like PD12M, this would take **days** to complete — in practice it meant nights of my home PC scoring images. LUCID uses only signal-based metrics (computable in milliseconds each) plus one ICNet pass, making it practical for million-image datasets.
+
+And it is deliberately **two-phase**: the fast technical filters discard the bad tiles first, and only survivors ever reach the slow perceptual cascade (`topiq_nr → clipiqa+ → niqe → qrealign-mini`, GPU, fail-closed). The arXiv paper already showed why the technical part matters most — heavy compression in the training data erodes SISR training — so the cheap filters catch the expensive-to-learn damage, while the expensive IQA audit runs on a much smaller, already-clean set.
+
+## A Parallel Era: Degradation-Focused Datasets
+
+Filtering was not the only thread. My earlier filtering scripts lived in [Phhofm/sisr](https://github.com/Phhofm/sisr) and [Phhofm/sisr-scripts](https://github.com/Phhofm/sisr-scripts) — LUCID is the complete rewrite of that code. Alongside the filtering work, I released datasets where **degradation was part of the design** rather than the enemy: [4xNomosRealWeb](https://github.com/Phhofm/models/releases/tag/4xnomosrealweb_dataset), [SSDIR](https://github.com/Phhofm/models/releases/tag/ssdir_dataset), [Lexica](https://github.com/Phhofm/models/releases/tag/lexica_dataset), [Nature](https://github.com/Phhofm/models/releases/tag/nature_dataset), [ArtFaces](https://github.com/Phhofm/models/releases/tag/dataset_artfaces) — plus an artificial noise model ([Ludvae200](https://github.com/Phhofm/models/releases/tag/Ludvae200)) that generates realistic noise degradations for training data. LUCID stays compatible with that thread: its clean tiles are exactly the kind of input those degradation pipelines expect.
 
 ## LUCID's Technical Approach
 
@@ -43,7 +51,7 @@ LUCID uses six signal-based metrics to detect degradations:
 | **Gradient energy** | Edge density | > 0.70 |
 | **Laplacian variance** | Focus/sharpness | 80–10000 |
 
-Only tiles passing ALL thresholds proceed to ICNet complexity scoring.
+Only tiles passing ALL thresholds proceed to ICNet complexity scoring. Tiles that survive the ICNet junk floor then hit the perceptual cascade — `topiq_nr → clipiqa+ → niqe → qrealign-mini`, GPU, fail-closed. The perceptual tier runs **only on survivors** of the fast stages, which is what keeps dataset-scale runs practical while every kept tile still gets a full perceptual audit.
 
 ## ICNet Complexity Scoring
 
@@ -119,6 +127,12 @@ Most online datasets have hidden issues:
 - **Compression noise** — degrades learning signals
 
 Unlike IQA metrics that reward sharp aesthetics, LUCID detects these technical issues to provide cleaner training signals.
+
+## Why Permissive: The Academic License Trap
+
+There is a second reason LUCID exists, beyond filtering quality. The standard SISR training corpora — DIV2K, its combination into DF2K, and stacked further into DFLIP (DF2K + LSDIR + FFHQ) — are **academic, research-only datasets**: a restrictive composite license (CC BY-NC-SA 4.0 plus DIV2K/LSDIR academic terms). A network trained on them is derived work; what you may legally do with the released weights stays uncertain — especially commercially.
+
+My own model families — [NERVE](https://huggingface.co/Phips/NERVE), [PULSE](https://huggingface.co/Phips/PULSE) and [HEART](https://huggingface.co/Phips/HEART) — should carry zero such uncertainty. That requires pretraining data that is permissive end to end: CC0 and CDLA-Permissive-2.0 sources only. Every model trained on it — and every finetune built on those pretrains — is then commercially usable without caveat. The LUCID 512 family was built for exactly that purpose.
 
 ## Validation Results
 
@@ -208,15 +222,15 @@ v2 is designed around a progressive three-stage training strategy, each stage bu
 
 | Stage | Dataset | Resolution | Tiles | Purpose |
 | ------- | --------- | ------------ | ------- | --------- |
-| 1. Pretrain | `lucid-cc0-v2` | 256×256 | ~1.3M | Train from scratch on diverse, clean data |
-| 2. Finetune | `lucid-cc0-v2-hc` | 256×256 | ~271K | Focus on high-complexity tiles (≥ 0.85) |
-| 3. Finetune-finetune | `lucid-cc0-v2-hc-512` | 512×512 | — | High-resolution refinement, complexity ≥ 0.85 |
+| 1. Pretrain | `lucid-cc0-v2` | 256×256 | ~1.17M | Train from scratch on diverse, clean data |
+| 2. Finetune | `lucid-cc0-v2-hc` | 256×256 | ~193K | Focus on high-complexity tiles (≥ 0.85) |
+| 3. Finetune-finetune | `lucid-cc0-v2-hc-512` | 512×512 | ~101K | High-resolution refinement, complexity ≥ 0.85 |
 
-**Stage 1** (`lucid-cc0-v2`): Pretrain a model from scratch on ~1.3M LUCID-filtered tiles. The large tile count provides broad coverage of natural image statistics.
+**Stage 1** (`lucid-cc0-v2`): Pretrain a model from scratch on ~1.17M LUCID-filtered tiles. The large tile count provides broad coverage of natural image statistics.
 
-**Stage 2** (`lucid-cc0-v2-hc`): Finetune on a high-complexity subset (~271K tiles, complexity ≥ 0.85). This sharpens the model's ability to reconstruct fine textures and diverse patterns.
+**Stage 2** (`lucid-cc0-v2-hc`): Finetune on a high-complexity subset (~193K tiles, complexity ≥ 0.85). This sharpens the model's ability to reconstruct fine textures and diverse patterns.
 
-**Stage 3** (`lucid-cc0-v2-hc-512`): Finetune again on 512×512 high-complexity tiles. The increased resolution lets the model learn finer detail reconstruction at scale.
+**Stage 3** (`lucid-cc0-v2-hc-512`): Finetune again on 512×512 high-complexity tiles (~101K). The increased resolution lets the model learn finer detail reconstruction at scale.
 
 ### MATLAB-Compatible Downscaling
 
@@ -228,9 +242,22 @@ All datasets are CC0-1.0 licensed (public domain) and available on HuggingFace:
 
 | Dataset | HuggingFace Link | Description |
 | --------- | ------------------ | ------------- |
-| `lucid-cc0-v2` | [Phips/lucid-cc0-v2](https://huggingface.co/datasets/Phips/lucid-cc0-v2) | Full v2 dataset (~1.3M tiles, 256×256) |
-| `lucid-cc0-v2-hc` | [Phips/lucid-cc0-v2-hc](https://huggingface.co/datasets/Phips/lucid-cc0-v2-hc) | High-complexity subset (~271K tiles, 256×256) |
-| `lucid-cc0-v2-hc-512` | [Phips/lucid-cc0-v2-hc-512](https://huggingface.co/datasets/Phips/lucid-cc0-v2-hc-512) | High-complexity 512×512 tiles |
+| `lucid-cc0-v2` | [Phips/lucid-cc0-v2](https://huggingface.co/datasets/Phips/lucid-cc0-v2) | Full v2 dataset (~1.17M tiles, 256×256) |
+| `lucid-cc0-v2-hc` | [Phips/lucid-cc0-v2-hc](https://huggingface.co/datasets/Phips/lucid-cc0-v2-hc) | High-complexity subset (~193K tiles, 256×256) |
+| `lucid-cc0-v2-hc-512` | [Phips/lucid-cc0-v2-hc-512](https://huggingface.co/datasets/Phips/lucid-cc0-v2-hc-512) | High-complexity 512×512 tiles (~101K) |
+
+## The LUCID 512 Family: The Current Generation
+
+The [lucid-cc0-article dataset](https://huggingface.co/datasets/Phips/lucid-cc0-article) documents the evaluation that followed: the v2 build had five traced defects (an inert blockiness gate, an anti-detail noise gate, a batch-pooled dedupe leak, ignored EXIF orientation, a CLIP-IQA score-index bug), so **lucid-cc0-v3-512** is the recalibrated rebuild — and the family grew into a cross-corpus training ladder. All sizes are measured per HuggingFace repo:
+
+| Stage | Dataset | Tiles | Size | Corpus |
+| ------- | --------- | ----- | ---- | ------ |
+| Pretrain from scratch | [lucid-cc0-v3-512](https://huggingface.co/datasets/Phips/lucid-cc0-v3-512) | 621K train + 4.8K held-out val | 327 GB | PxHere · CC0 |
+| Finetune | [lucid-pd12m-512](https://huggingface.co/datasets/Phips/lucid-pd12m-512) | 173K | 119 GB | PD12M · CDLA-2.0 |
+| Finetune-finetune | [lucid-pd12m-512-v2](https://huggingface.co/datasets/Phips/lucid-pd12m-512-v2) | 173K | 119 GB | PD12M + UHD-IQA |
+| Validation | [lucid-val-512](https://huggingface.co/datasets/Phips/lucid-val-512) | 136 whole-scene tiles | 98 MB | UHD-IQA · CC0 |
+
+Stages are source-disjoint (PxHere vs PD12M vs UHD-IQA) and each generation is deduplicated against its predecessor with the previous release's embeddings as seed. Checkpoint selection per stage: the pretrain uses its built-in held-out val split; the finetunes select on [lucid-val-512](https://huggingface.co/datasets/Phips/lucid-val-512); headline numbers stay on Urban100/B100/BHI100. The v1 dataset ([lucid_cc0](https://huggingface.co/datasets/Phips/lucid_cc0), 231,788 tiles) remains available as the historical predecessor.
 
 ## Future Work
 
