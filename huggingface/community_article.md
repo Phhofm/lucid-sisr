@@ -40,7 +40,7 @@ And my honest answer at the time was that I didn't know either — HyperIQA is d
 ![The IQA trap on a real tile: sharpening pushes the tile through the TOPIQ gate while the LUCID aliasing gate tracks the artifact](https://huggingface.co/datasets/Phips/lucid-cc0-article/resolve/main/iqa_trap.png)
 *Real tile, real scores. MUSIQ rewards the sharpening on almost every tile I tested; TOPIQ-NR peaked after moderate sharpening on most tiles — on this one it even pushed the tile across the 0.665 gate while the aliasing ratio moved toward its own fail line. The technical gate is the only one that tracks the artifact monotonically.*
 
-And this is not only true for a synthetic sharpening test. Later in this post I scan the actual released BHI_small dataset — all 12,000 tiles — with LUCID's technical gates to quantify exactly this on real filtered content, including an uncomfortable finding about my own gates that belongs in the shortcomings section.
+And this is not only true for a synthetic sharpening test. Later in this post, I scan all 12,000 tiles of my own released `BHI_small` dataset with LUCID to put real numbers on this — and expose an uncomfortable limitation in my own aliasing gate.
 
 It matches what I saw when hunting for release checkpoints: in August 2024 I ran **68 IQA metrics** over the same validation images and every metric voted for a different best checkpoint ([IQA-PyTorch #182](https://github.com/chaofengc/IQA-PyTorch/issues/182)) — and in January 2025 I asked for a minimal metric selection for SISR evaluation, which turned into a long discussion with the pyiqa author and @abcnorio: correlation analyses showing several metrics agreeing with each other >0.9 while still not tracking SR quality itself, the [BHI100 benchmark table](https://phhofm.github.io/bhi100-sisr-iqa-metrics/), and my attempt to merge `ahiq + (1−dists) + topiq_fr` into one robust score with a linear penalty for single-metric failures ([IQA-PyTorch #247](https://github.com/chaofengc/IQA-PyTorch/issues/247)). Stacking more opinion metrics never fixed the root problem — they measure human preference, not SR-learnability.
 
@@ -114,7 +114,7 @@ The v2 build looked fine until the evaluation pass traced **five concrete defect
 
 ### The Cross-Corpus Ladder
 
-**lucid-cc0-v3-512** is the recalibrated rebuild, and the family grew into a cross-corpus training ladder. All seven sets were released publicly in December 2026; sizes are measured per HuggingFace repo:
+**lucid-cc0-v3-512** is the recalibrated rebuild, and the family grew into a cross-corpus training ladder. All seven public sets — the four below plus the CC0 three-stage trio (`lucid-cc0-v2` → `v2-hc` → `v2-hc-512`, a self-contained PxHere-only ladder for training purely on CC0 data) — were released in December 2026; sizes are measured per HuggingFace repo:
 
 | Stage | Dataset | Tiles | Size | Corpus |
 | ------- | --------- | ----- | ---- | ------ |
@@ -238,6 +238,10 @@ lucid-gui
 
 Every run leaves a paper trail. `master_lineage.csv` maps every final tile back to its source image; `ingest_scores.csv` carries every metric of every scored tile; and each run writes score histograms, a threshold-audit file, per-scale pass-rate stats, and a top-100 calibration-outlier CSV — so a dataset can always be audited after the fact.
 
+### Reproducibility of the Comparisons
+
+The HAT-M probe configs and the full TensorBoard logs behind the DiverSEG-IP comparison above are public too: `training_configs/HAT_M_Probe_Diverseg.yml`, `HAT_M_Probe_El_Co_050.yml` and `HAT_M_Probe_CC0_06.yml` plus the per-run `psnr/ssim/loss` CSV+PNG curves live in the [lucid-cc0-article dataset repo](https://huggingface.co/datasets/Phips/lucid-cc0-article/tree/main) — 99% identical configs, only `dataroot_gt` differs.
+
 ### What the Pipeline Grew Along the Way
 
 - **Per-size score calibration** (`lucid-calibrate`): ICNet complexity is calibrated per tile size against a reference, so the same threshold means the same thing at 128/256/512/1024 px.
@@ -280,6 +284,4 @@ No filtering pipeline is done, and this one has shortcomings I know about:
 - The Wikimedia Commons CC0/PD source list (11,453 URLs) is enumerated and ready — a Commons-based LUCID set is the next candidate
 - A halo-aware aliasing detector: the current gate measures high-frequency energy globally, which cannot tell sharpening halos from dense natural texture (see above) — edge-localized ringing detection would separate the two, and needs a labeled set of halo examples to validate against
 
-If you want to try it: the [lucid-cc0-v3-512 dataset viewer](https://huggingface.co/datasets/Phips/lucid-cc0-v3-512/viewer) is open, the pipeline is at [github.com/Phhofm/lucid-sisr](https://github.com/Phhofm/lucid-sisr), and the permissive weights trained on this ladder are [NERVE](https://huggingface.co/Phips/NERVE), [PULSE](https://huggingface.co/Phips/PULSE) and [HEART](https://huggingface.co/Phips/HEART).
-
-You made it to the end! Thank you for reading :)
+Thanks for reading — and if you want to try it: the [lucid-cc0-v3-512 dataset viewer](https://huggingface.co/datasets/Phips/lucid-cc0-v3-512/viewer) is open, the pipeline is at [github.com/Phhofm/lucid-sisr](https://github.com/Phhofm/lucid-sisr), and the permissive weights trained on this ladder are [NERVE](https://huggingface.co/Phips/NERVE), [PULSE](https://huggingface.co/Phips/PULSE) and [HEART](https://huggingface.co/Phips/HEART).
